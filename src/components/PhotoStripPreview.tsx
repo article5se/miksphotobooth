@@ -1,8 +1,17 @@
-import type { DesignId, LayoutCount, PairStyle, StickerId } from '../lib/types';
+import { RotateCcw } from 'lucide-react';
+import type {
+  CornerStyle,
+  CropMode,
+  DesignId,
+  LayoutCount,
+  PairStyle,
+  StickerId,
+} from '../lib/types';
 import { formatStripDate, STICKER_MAP, type StripSlot } from '../lib/photoBooth';
 
 interface DesignClassSet {
   card: string;
+  innerMat?: string;
   caption: string;
   sub: string;
   slot: string;
@@ -10,9 +19,10 @@ interface DesignClassSet {
   seam: string;
   accent: string;
   sprockets?: boolean;
-  vintage?: boolean;
-  glowSlot?: boolean;
-  darkGlowSlot?: boolean;
+  borderLine?: string;
+  serifCaption?: boolean;
+  boldSerifCaption?: boolean;
+  instant?: boolean;
 }
 
 const DESIGN_STYLES: Record<DesignId, DesignClassSet> = {
@@ -25,6 +35,17 @@ const DESIGN_STYLES: Record<DesignId, DesignClassSet> = {
     seam: 'bg-[#fffdf9]',
     accent: 'text-accent',
   },
+  instant: {
+    card: 'instant-bg text-[#3a342e] ring-1 ring-[#e7e4de]',
+    caption: 'font-serif italic text-[11px] tracking-[0.5px] text-[#3a342e]',
+    sub: 'text-[#958b81]',
+    slot: 'bg-[#efefef]',
+    emptySlot: 'border border-dashed border-[#d9d5ce] bg-[#f7f6f2] text-[#958b81]',
+    seam: 'bg-white',
+    accent: 'text-[#d96d45]',
+    serifCaption: true,
+    instant: true,
+  },
   vintage: {
     card: 'vintage-paper-bg text-[#56412f]',
     caption: 'font-serif italic text-[10px] tracking-[0.6px] text-[#56412f]',
@@ -33,7 +54,8 @@ const DESIGN_STYLES: Record<DesignId, DesignClassSet> = {
     emptySlot: 'border border-dashed border-[#bfa684] bg-[#e9dcc4]/70 text-[#846850]',
     seam: 'bg-[#e9dcc4]',
     accent: 'text-[#8c5a37]',
-    vintage: true,
+    borderLine: 'border-[#745638]/30',
+    serifCaption: true,
   },
   blur: {
     card: 'blur-aura-bg text-[#5a5059]',
@@ -43,7 +65,6 @@ const DESIGN_STYLES: Record<DesignId, DesignClassSet> = {
     emptySlot: 'border border-dashed border-white/80 bg-white/45 text-[#8b7e89]',
     seam: 'bg-white/60',
     accent: 'text-[#b97a8e]',
-    glowSlot: true,
   },
   mist: {
     card: 'darkroom-mist-bg text-[#efe6dc]',
@@ -53,7 +74,6 @@ const DESIGN_STYLES: Record<DesignId, DesignClassSet> = {
     emptySlot: 'border border-dashed border-white/25 bg-white/5 text-[#b0a398]',
     seam: 'bg-[#1c1a19]',
     accent: 'text-[#d9a68b]',
-    darkGlowSlot: true,
   },
   film: {
     card: 'bg-[#1f1c19] text-[#f3eadf]',
@@ -64,6 +84,55 @@ const DESIGN_STYLES: Record<DesignId, DesignClassSet> = {
     seam: 'bg-[#1f1c19]',
     accent: 'text-[#e89772]',
     sprockets: true,
+  },
+  checkered: {
+    card: 'checkered-bg text-[#2b2420]',
+    innerMat: 'bg-[#fbf6ee]',
+    caption: 'text-[#2b2420]',
+    sub: 'text-[#6b6058]',
+    slot: 'bg-[#e8dfd3]',
+    emptySlot: 'border border-dashed border-[#c7bbb0] bg-[#f4ede2] text-[#6b6058]',
+    seam: 'bg-[#fbf6ee]',
+    accent: 'text-[#d96d45]',
+  },
+  midnight: {
+    card: 'midnight-gold-bg text-[#e4c485]',
+    caption: 'text-[#e4c485]',
+    sub: 'text-[#9e9788]',
+    slot: 'bg-[#212636]',
+    emptySlot: 'border border-dashed border-[#e4c485]/35 bg-[#1b2030] text-[#b4a98f]',
+    seam: 'bg-[#141722]',
+    accent: 'text-[#e4c485]',
+    borderLine: 'border-[#e4c485]/45',
+  },
+  newsprint: {
+    card: 'newsprint-bg text-[#242220]',
+    caption: 'font-serif font-bold text-[10px] tracking-[0.8px] text-[#242220]',
+    sub: 'text-[#635e57]',
+    slot: 'bg-[#d8d3c9] ring-1 ring-[#242220]/35',
+    emptySlot: 'border border-dashed border-[#8d877d] bg-[#e2ddd3] text-[#635e57]',
+    seam: 'bg-[#ebe7df]',
+    accent: 'text-[#242220]',
+    borderLine: 'border-[#242220]/65',
+    boldSerifCaption: true,
+  },
+  strawberry: {
+    card: 'strawberry-bg text-[#8c445c]',
+    caption: 'text-[#8c445c]',
+    sub: 'text-[#b06f85]',
+    slot: 'bg-[#f4d4df]',
+    emptySlot: 'border border-dashed border-[#d99ab0] bg-white/55 text-[#a15a72]',
+    seam: 'bg-[#fdeaf0]',
+    accent: 'text-[#c25478]',
+  },
+  matcha: {
+    card: 'matcha-bg text-[#3f4f32]',
+    caption: 'text-[#3f4f32]',
+    sub: 'text-[#6c7c5c]',
+    slot: 'bg-[#ccd6b8]',
+    emptySlot: 'border border-dashed border-[#9cae84] bg-[#ebf0e0] text-[#607050]',
+    seam: 'bg-[#dce4cc]',
+    accent: 'text-[#556b43]',
   },
   terracotta: {
     card: 'bg-[#d96d45] text-[#fff9f2]',
@@ -106,19 +175,19 @@ const DESIGN_STYLES: Record<DesignId, DesignClassSet> = {
 const WIDTH_BY_LAYOUT: Record<LayoutCount, string> = {
   1: 'w-[225px]',
   2: 'w-[180px]',
-  3: 'w-[162px]',
-  4: 'w-[250px]',
+  3: 'w-[164px]',
+  4: 'w-[252px]',
   6: 'w-[244px]',
-  8: 'w-[220px]',
+  8: 'w-[222px]',
 };
 
 const DUO_WIDTH_BY_LAYOUT: Record<LayoutCount, string> = {
-  1: 'w-[270px]',
-  2: 'w-[245px]',
-  3: 'w-[235px]',
-  4: 'w-[290px]',
+  1: 'w-[272px]',
+  2: 'w-[248px]',
+  3: 'w-[238px]',
+  4: 'w-[292px]',
   6: 'w-[285px]',
-  8: 'w-[265px]',
+  8: 'w-[266px]',
 };
 
 interface PhotoStripPreviewProps {
@@ -127,12 +196,17 @@ interface PhotoStripPreviewProps {
   layoutCount: LayoutCount;
   designId: DesignId;
   stickerId?: StickerId;
+  cropMode?: CropMode;
+  cornerStyle?: CornerStyle;
   caption: string;
   showDate: boolean;
   isPaired: boolean;
   pairStyle: PairStyle;
   myLabel?: string;
   partnerLabel?: string;
+  canRetakeSingle?: boolean;
+  retakingSlot?: number | null;
+  onRetakeSlot?: (index: number) => void;
 }
 
 export function PhotoStripPreview({
@@ -141,12 +215,17 @@ export function PhotoStripPreview({
   layoutCount,
   designId,
   stickerId = 'none',
+  cropMode = 'contain',
+  cornerStyle = 'sharp',
   caption,
   showDate,
   isPaired,
   pairStyle,
   myLabel = 'You',
   partnerLabel = 'Partner',
+  canRetakeSingle = false,
+  retakingSlot = null,
+  onRetakeSlot,
 }: PhotoStripPreviewProps) {
   const theme = DESIGN_STYLES[designId];
   const isGrid = layoutCount === 4 || layoutCount === 6 || layoutCount === 8;
@@ -159,49 +238,14 @@ export function PhotoStripPreview({
   const widthClass = useDuoSplit
     ? DUO_WIDTH_BY_LAYOUT[layoutCount]
     : WIDTH_BY_LAYOUT[layoutCount];
+  const radiusClass = cornerStyle === 'rounded' ? 'rounded-[8px]' : '';
+  const imgFitClass =
+    cropMode === 'crop'
+      ? 'h-full w-full object-cover object-[50%_26%]'
+      : 'h-full w-full object-contain';
 
-  return (
-    <div
-      className={`relative flex ${widthClass} -rotate-1 flex-col gap-[6px] shadow-[0_6px_18px_rgba(39,35,31,0.12)] transition-all duration-300 ${
-        theme.card
-      } ${
-        theme.sprockets
-          ? 'px-[18px] pt-[11px] pb-[14px]'
-          : theme.vintage
-            ? 'px-[14px] pt-[14px] pb-[17px]'
-            : isSingle
-              ? 'px-[11px] pt-[11px] pb-[20px]'
-              : 'px-[9px] pt-[9px] pb-[13px]'
-      }`}
-    >
-      {theme.sprockets && (
-        <>
-          <div className="film-sprockets pointer-events-none absolute top-[6px] bottom-[6px] left-[4px] w-[7px]" />
-          <div className="film-sprockets pointer-events-none absolute top-[6px] right-[4px] bottom-[6px] w-[7px]" />
-        </>
-      )}
-
-      {theme.vintage && (
-        <div className="pointer-events-none absolute inset-[5px] border border-[#745638]/30" />
-      )}
-
-      {stickerGlyph && (
-        <>
-          <span className={`pointer-events-none absolute top-[2px] left-[5px] text-[10px] ${theme.accent}`}>
-            {stickerGlyph}
-          </span>
-          <span className={`pointer-events-none absolute top-[2px] right-[5px] text-[10px] ${theme.accent}`}>
-            {stickerGlyph}
-          </span>
-          <span className={`pointer-events-none absolute bottom-[5px] left-[7px] text-[9px] ${theme.accent}`}>
-            {stickerGlyph}
-          </span>
-          <span className={`pointer-events-none absolute right-[7px] bottom-[5px] text-[9px] ${theme.accent}`}>
-            {stickerGlyph}
-          </span>
-        </>
-      )}
-
+  const content = (
+    <>
       {!hasAnyPhoto ? (
         <div
           className={`flex flex-col items-center justify-center gap-[8px] px-2 text-center ${
@@ -216,7 +260,7 @@ export function PhotoStripPreview({
           </b>
           <small className={`font-mono text-[9px] tracking-[0.5px] ${theme.sub}`}>
             {layoutCount} {layoutCount === 1 ? 'snapshot' : 'snapshots'} ·{' '}
-            {isPaired ? (useDuoSplit ? 'side-by-side' : 'take turns') : 'full uncropped'}
+            {cropMode === 'crop' ? 'smart crop' : 'full uncropped'}
           </small>
         </div>
       ) : (
@@ -230,7 +274,7 @@ export function PhotoStripPreview({
                 return (
                   <div
                     key={idx}
-                    className={`flex aspect-[8/3] w-full items-center justify-center font-mono text-[8px] ${theme.emptySlot}`}
+                    className={`flex aspect-[8/3] w-full items-center justify-center font-mono text-[8px] ${radiusClass} ${theme.emptySlot}`}
                   >
                     0{idx + 1}
                   </div>
@@ -239,34 +283,38 @@ export function PhotoStripPreview({
               return (
                 <div
                   key={idx}
-                  className={`relative grid aspect-[8/3] w-full grid-cols-2 gap-[2px] overflow-hidden ${theme.seam}`}
+                  className={`relative grid aspect-[8/3] w-full grid-cols-2 gap-[2px] overflow-hidden ${radiusClass} ${theme.seam}`}
                 >
                   {slot.left ? (
-                    <div className={`flex h-full w-full items-center justify-center overflow-hidden ${theme.slot}`}>
+                    <div
+                      className={`flex h-full w-full items-center justify-center overflow-hidden ${radiusClass} ${theme.slot}`}
+                    >
                       <img
                         src={slot.left}
                         alt={`${myLabel} snapshot ${idx + 1}`}
-                        className="animate-photo-develop h-full w-full object-contain"
+                        className={`animate-photo-develop ${imgFitClass}`}
                       />
                     </div>
                   ) : (
                     <div
-                      className={`flex h-full w-full items-center justify-center font-mono text-[7px] ${theme.slot} ${theme.sub}`}
+                      className={`flex h-full w-full items-center justify-center font-mono text-[7px] ${radiusClass} ${theme.slot} ${theme.sub}`}
                     >
                       …
                     </div>
                   )}
                   {slot.right ? (
-                    <div className={`flex h-full w-full items-center justify-center overflow-hidden ${theme.slot}`}>
+                    <div
+                      className={`flex h-full w-full items-center justify-center overflow-hidden ${radiusClass} ${theme.slot}`}
+                    >
                       <img
                         src={slot.right}
                         alt={`${partnerLabel} snapshot ${idx + 1}`}
-                        className="animate-photo-develop h-full w-full object-contain"
+                        className={`animate-photo-develop ${imgFitClass}`}
                       />
                     </div>
                   ) : (
                     <div
-                      className={`flex h-full w-full items-center justify-center font-mono text-[7px] ${theme.slot} ${theme.sub}`}
+                      className={`flex h-full w-full items-center justify-center font-mono text-[7px] ${radiusClass} ${theme.slot} ${theme.sub}`}
                     >
                       …
                     </div>
@@ -280,34 +328,52 @@ export function PhotoStripPreview({
               return (
                 <div
                   key={idx}
-                  className={`flex aspect-[4/3] w-full items-center justify-center font-mono text-[8px] ${theme.emptySlot}`}
+                  className={`flex aspect-[4/3] w-full items-center justify-center font-mono text-[8px] ${radiusClass} ${theme.emptySlot}`}
                 >
                   0{idx + 1}
                 </div>
               );
             }
 
+            const isRetaking = retakingSlot === idx;
+
             return (
               <div
                 key={`${idx}-${src.slice(-18)}`}
-                className={`flex w-full items-center justify-center overflow-hidden ${theme.slot}`}
+                className={`group relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden ${radiusClass} ${theme.slot} ${
+                  isRetaking ? 'ring-2 ring-accent' : ''
+                }`}
               >
                 <img
                   src={src}
                   alt={`Photo booth snapshot ${idx + 1}`}
-                  className="animate-photo-develop block max-h-[160px] w-full object-contain"
+                  className={`animate-photo-develop block ${imgFitClass}`}
                 />
+                {canRetakeSingle && onRetakeSlot && (
+                  <button
+                    type="button"
+                    onClick={() => onRetakeSlot(idx)}
+                    title={`Retake shot ${idx + 1}`}
+                    aria-label={`Retake shot ${idx + 1}`}
+                    className="absolute inset-0 flex cursor-pointer items-center justify-center border-0 bg-ink/45 font-mono text-[9px] font-medium tracking-[0.8px] text-white opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
+                  >
+                    <span className="flex items-center gap-1 rounded bg-ink/80 px-2 py-1">
+                      <RotateCcw size={10} />
+                      RETAKE
+                    </span>
+                  </button>
+                )}
               </div>
             );
           })}
         </div>
       )}
 
-      {(hasAnyPhoto || isSingle) && (
+      {(hasAnyPhoto || isSingle || theme.instant) && (
         <div className="pt-[4px] text-center">
           <div
             className={`truncate ${
-              theme.vintage
+              theme.serifCaption || theme.boldSerifCaption
                 ? theme.caption
                 : `font-mono text-[8px] font-medium tracking-[1.3px] ${theme.caption}`
             }`}
@@ -320,6 +386,66 @@ export function PhotoStripPreview({
             </div>
           )}
         </div>
+      )}
+    </>
+  );
+
+  return (
+    <div
+      className={`relative flex ${widthClass} -rotate-1 flex-col gap-[6px] shadow-[0_6px_18px_rgba(39,35,31,0.14)] transition-all duration-300 ${
+        theme.card
+      } ${
+        theme.sprockets
+          ? 'px-[18px] pt-[11px] pb-[14px]'
+          : theme.innerMat
+            ? 'p-[9px]'
+            : theme.borderLine
+              ? 'px-[14px] pt-[14px] pb-[17px]'
+              : isSingle || theme.instant
+                ? 'px-[11px] pt-[11px] pb-[22px]'
+                : 'px-[9px] pt-[9px] pb-[13px]'
+      }`}
+    >
+      {theme.sprockets && (
+        <>
+          <div className="film-sprockets pointer-events-none absolute top-[6px] bottom-[6px] left-[4px] w-[7px]" />
+          <div className="film-sprockets pointer-events-none absolute top-[6px] right-[4px] bottom-[6px] w-[7px]" />
+        </>
+      )}
+
+      {theme.borderLine && (
+        <div className={`pointer-events-none absolute inset-[5px] border ${theme.borderLine}`} />
+      )}
+
+      {stickerGlyph && (
+        <>
+          <span
+            className={`pointer-events-none absolute top-[2px] left-[5px] z-10 text-[10px] ${theme.accent}`}
+          >
+            {stickerGlyph}
+          </span>
+          <span
+            className={`pointer-events-none absolute top-[2px] right-[5px] z-10 text-[10px] ${theme.accent}`}
+          >
+            {stickerGlyph}
+          </span>
+          <span
+            className={`pointer-events-none absolute bottom-[5px] left-[7px] z-10 text-[9px] ${theme.accent}`}
+          >
+            {stickerGlyph}
+          </span>
+          <span
+            className={`pointer-events-none absolute right-[7px] bottom-[5px] z-10 text-[9px] ${theme.accent}`}
+          >
+            {stickerGlyph}
+          </span>
+        </>
+      )}
+
+      {theme.innerMat ? (
+        <div className={`flex flex-col gap-[6px] p-[7px] ${theme.innerMat}`}>{content}</div>
+      ) : (
+        content
       )}
     </div>
   );

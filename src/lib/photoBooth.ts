@@ -1,4 +1,11 @@
-import type { DesignId, LayoutCount, PairStyle, StickerId } from './types';
+import type {
+  CornerStyle,
+  CropMode,
+  DesignId,
+  LayoutCount,
+  PairStyle,
+  StickerId,
+} from './types';
 
 export interface StickerOption {
   id: StickerId;
@@ -155,11 +162,15 @@ export interface DesignOption {
   captionColor: string;
   subColor: string;
   slotBg: string;
-  slotBorder: string;
   hasSprockets?: boolean;
   isVintage?: boolean;
   isBlurAura?: boolean;
   isDarkMist?: boolean;
+  isCheckered?: boolean;
+  isMidnight?: boolean;
+  isStrawberry?: boolean;
+  isNewsprint?: boolean;
+  isInstant?: boolean;
 }
 
 export const DESIGNS: DesignOption[] = [
@@ -170,7 +181,15 @@ export const DESIGNS: DesignOption[] = [
     captionColor: '#6f6459',
     subColor: '#9e9388',
     slotBg: '#ece4d9',
-    slotBorder: '#ded4c8',
+  },
+  {
+    id: 'instant',
+    label: 'Instant print',
+    bg: '#ffffff',
+    captionColor: '#3a342e',
+    subColor: '#958b81',
+    slotBg: '#efefef',
+    isInstant: true,
   },
   {
     id: 'vintage',
@@ -179,7 +198,6 @@ export const DESIGNS: DesignOption[] = [
     captionColor: '#56412f',
     subColor: '#846850',
     slotBg: '#d8c5a8',
-    slotBorder: '#bfa684',
     isVintage: true,
   },
   {
@@ -189,7 +207,6 @@ export const DESIGNS: DesignOption[] = [
     captionColor: '#5a5059',
     subColor: '#8b7e89',
     slotBg: '#e7dde3',
-    slotBorder: 'rgba(255,255,255,0.75)',
     isBlurAura: true,
   },
   {
@@ -199,7 +216,6 @@ export const DESIGNS: DesignOption[] = [
     captionColor: '#efe6dc',
     subColor: '#b0a398',
     slotBg: '#2b2725',
-    slotBorder: 'rgba(255,244,232,0.22)',
     isDarkMist: true,
   },
   {
@@ -209,8 +225,51 @@ export const DESIGNS: DesignOption[] = [
     captionColor: '#f3eadf',
     subColor: '#a69a8d',
     slotBg: '#2e2925',
-    slotBorder: '#433c36',
     hasSprockets: true,
+  },
+  {
+    id: 'checkered',
+    label: 'Retro diner',
+    bg: '#f8f2e8',
+    captionColor: '#2b2420',
+    subColor: '#6b6058',
+    slotBg: '#e8dfd3',
+    isCheckered: true,
+  },
+  {
+    id: 'midnight',
+    label: 'Midnight gold',
+    bg: '#141722',
+    captionColor: '#e4c485',
+    subColor: '#9e9788',
+    slotBg: '#212636',
+    isMidnight: true,
+  },
+  {
+    id: 'newsprint',
+    label: 'Newsprint',
+    bg: '#ebe7df',
+    captionColor: '#242220',
+    subColor: '#635e57',
+    slotBg: '#d8d3c9',
+    isNewsprint: true,
+  },
+  {
+    id: 'strawberry',
+    label: 'Strawberry milk',
+    bg: '#fdeaf0',
+    captionColor: '#8c445c',
+    subColor: '#b06f85',
+    slotBg: '#f4d4df',
+    isStrawberry: true,
+  },
+  {
+    id: 'matcha',
+    label: 'Matcha latte',
+    bg: '#dce4cc',
+    captionColor: '#3f4f32',
+    subColor: '#6c7c5c',
+    slotBg: '#ccd6b8',
   },
   {
     id: 'terracotta',
@@ -219,7 +278,6 @@ export const DESIGNS: DesignOption[] = [
     captionColor: '#fff9f2',
     subColor: '#fae0d3',
     slotBg: '#c95f38',
-    slotBorder: 'rgba(255,249,242,0.35)',
   },
   {
     id: 'sage',
@@ -228,7 +286,6 @@ export const DESIGNS: DesignOption[] = [
     captionColor: '#fbfaf6',
     subColor: '#e2eadf',
     slotBg: '#6d8267',
-    slotBorder: 'rgba(251,250,246,0.35)',
   },
   {
     id: 'blush',
@@ -237,7 +294,6 @@ export const DESIGNS: DesignOption[] = [
     captionColor: '#6b4f47',
     subColor: '#96766d',
     slotBg: '#e4c9c0',
-    slotBorder: '#d9b9ae',
   },
   {
     id: 'sky',
@@ -246,7 +302,6 @@ export const DESIGNS: DesignOption[] = [
     captionColor: '#3f5363',
     subColor: '#6c8294',
     slotBg: '#c8d7e3',
-    slotBorder: '#b7c8d6',
   },
 ];
 
@@ -368,8 +423,9 @@ function applyPixelFilterFallback(
   width: number,
   height: number,
   filter: FilterKey,
+  brightnessFactor = 1,
 ): void {
-  if (filter === 'normal') return;
+  if (filter === 'normal' && Math.abs(brightnessFactor - 1) < 0.01) return;
 
   if (filter === 'dreamy-blur' || filter === 'film-blur') {
     applySoftBlurFallback(canvas, ctx, width, height, filter === 'film-blur' ? 0.24 : 0.3);
@@ -379,9 +435,9 @@ function applyPixelFilterFallback(
   const d = imgData.data;
 
   for (let i = 0; i < d.length; i += 4) {
-    let r = d[i];
-    let g = d[i + 1];
-    let b = d[i + 2];
+    let r = d[i] * brightnessFactor;
+    let g = d[i + 1] * brightnessFactor;
+    let b = d[i + 2] * brightnessFactor;
 
     if (filter === 'warm') {
       [r, g, b] = applySepia(r, g, b, 0.22);
@@ -455,8 +511,122 @@ function applyPixelFilterFallback(
 }
 
 /**
- * Draws the COMPLETE image or video frame inside the destination rectangle
- * (object-fit: contain semantics) so nothing shot by the camera is ever cut off.
+ * Finds the best portrait focal point (0..1) so smart-cropping never slices off faces.
+ * Uses the native FaceDetector API when available, falling back to upper-center
+ * skin-tone/portrait weighting.
+ */
+interface DetectedFace {
+  boundingBox: DOMRectReadOnly;
+}
+
+interface FaceDetectorLike {
+  detect(image: HTMLImageElement): Promise<DetectedFace[]>;
+}
+
+interface WindowWithFaceDetector extends Window {
+  FaceDetector?: new (opts?: { fastMode?: boolean; maxDetectedFaces?: number }) => FaceDetectorLike;
+}
+
+export async function detectFaceFocus(
+  img: HTMLImageElement,
+): Promise<{ focusX: number; focusY: number; minTop: number }> {
+  const fallback = { focusX: 0.5, focusY: 0.28, minTop: 0.08 };
+  if (!img.naturalWidth || !img.naturalHeight) return fallback;
+
+  // 1. Try browser-native FaceDetector API (Chrome, Edge, Android WebView)
+  try {
+    const DetectorCtor = (window as WindowWithFaceDetector).FaceDetector;
+    if (DetectorCtor) {
+      const detector = new DetectorCtor({ fastMode: true, maxDetectedFaces: 6 });
+      const faces = await detector.detect(img);
+      if (faces.length > 0) {
+        let minX = img.naturalWidth;
+        let maxX = 0;
+        let minY = img.naturalHeight;
+        let maxY = 0;
+        for (const face of faces) {
+          const b = face.boundingBox;
+          minX = Math.min(minX, b.x);
+          maxX = Math.max(maxX, b.x + b.width);
+          minY = Math.min(minY, b.y);
+          maxY = Math.max(maxY, b.y + b.height);
+        }
+        // Leave generous headroom above highest face box
+        const headroom = (maxY - minY) * 0.38;
+        const safeTop = Math.max(0, minY - headroom);
+        const centerX = (minX + maxX) / 2 / img.naturalWidth;
+        const centerY = (safeTop + maxY) / 2 / img.naturalHeight;
+        return {
+          focusX: Math.max(0.15, Math.min(0.85, centerX)),
+          focusY: Math.max(0.12, Math.min(0.75, centerY)),
+          minTop: safeTop / img.naturalHeight,
+        };
+      }
+    }
+  } catch {
+    // Fall through to lightweight portrait heuristic
+  }
+
+  // 2. Fallback: upper-center weighted skin-tone center-of-mass scan (works in Safari & Firefox)
+  try {
+    const probe = document.createElement('canvas');
+    const pw = 64;
+    const ph = Math.max(32, Math.round((img.naturalHeight / img.naturalWidth) * pw));
+    probe.width = pw;
+    probe.height = ph;
+    const pctx = probe.getContext('2d');
+    if (pctx) {
+      pctx.drawImage(img, 0, 0, pw, ph);
+      const data = pctx.getImageData(0, 0, pw, ph).data;
+      let weightSum = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let topMost = ph;
+
+      for (let y = 0; y < ph * 0.78; y += 1) {
+        for (let x = 0; x < pw; x += 1) {
+          const i = (y * pw + x) * 4;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          // Broad, inclusive skin-tone & warm portrait luminance check
+          const isWarmTone =
+            r > 60 &&
+            g > 35 &&
+            b > 20 &&
+            r > g &&
+            r > b &&
+            r - b > 14 &&
+            Math.abs(r - g) < 120;
+          if (isWarmTone) {
+            const centerBias = 1 - Math.abs(x / pw - 0.5) * 0.9;
+            const upperBias = y < ph * 0.55 ? 1.3 : 0.7;
+            const w = Math.max(0.1, centerBias * upperBias);
+            weightSum += w;
+            sumX += (x / pw) * w;
+            sumY += (y / ph) * w;
+            if (y < topMost) topMost = y;
+          }
+        }
+      }
+
+      if (weightSum > 22) {
+        return {
+          focusX: Math.max(0.22, Math.min(0.78, sumX / weightSum)),
+          focusY: Math.max(0.16, Math.min(0.55, sumY / weightSum)),
+          minTop: Math.max(0, topMost / ph - 0.08),
+        };
+      }
+    }
+  } catch {
+    // ignore scan errors
+  }
+
+  return fallback;
+}
+
+/**
+ * Draws the COMPLETE image inside the destination rectangle (object-fit: contain).
  */
 export function drawContainImage(
   ctx: CanvasRenderingContext2D,
@@ -489,8 +659,54 @@ export function drawContainImage(
 }
 
 /**
- * Captures the FULL uncropped video frame preserving the camera's exact natural aspect ratio.
+ * Draws a face-safe smart crop centered around the detected focus point
+ * while ensuring headroom at the top is never clipped.
  */
+export function drawSmartCropImage(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  focus: { focusX: number; focusY: number; minTop: number },
+): void {
+  const sw = source.naturalWidth;
+  const sh = source.naturalHeight;
+  if (!sw || !sh) return;
+
+  const sourceRatio = sw / sh;
+  const destRatio = dw / dh;
+
+  let sx = 0;
+  let sy = 0;
+  let cropW = sw;
+  let cropH = sh;
+
+  if (sourceRatio > destRatio) {
+    cropW = sh * destRatio;
+    sx = focus.focusX * sw - cropW / 2;
+    sx = Math.max(0, Math.min(sw - cropW, sx));
+  } else if (sourceRatio < destRatio) {
+    cropH = sw / destRatio;
+    sy = focus.focusY * sh - cropH / 2;
+    // Never cut above the safe headroom top line
+    const maxAllowedTop = Math.max(0, focus.minTop * sh);
+    sy = Math.min(sy, maxAllowedTop);
+    sy = Math.max(0, Math.min(sh - cropH, sy));
+  }
+
+  ctx.drawImage(source, sx, sy, cropW, cropH, dx, dy, dw, dh);
+}
+
+function buildCombinedFilterCss(filter: FilterKey, brightnessBoost: number): string {
+  const base = FILTER_MAP[filter].css;
+  const factor = Number((1 + brightnessBoost / 100).toFixed(2));
+  if (Math.abs(factor - 1) < 0.01) return base;
+  const bPart = `brightness(${factor})`;
+  return base === 'none' ? bPart : `${base} ${bPart}`;
+}
+
 export function captureVideoFrame(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
@@ -498,6 +714,7 @@ export function captureVideoFrame(
   mirrored: boolean,
   maxWidth = 960,
   quality = 0.92,
+  brightnessBoost = 0,
 ): string {
   const vw = video.videoWidth || 960;
   const vh = video.videoHeight || 720;
@@ -519,27 +736,23 @@ export function captureVideoFrame(
     ctx.translate(width, 0);
     ctx.scale(-1, 1);
   }
-  ctx.filter = useNativeFilter ? FILTER_MAP[filter].css : 'none';
-  // Draw the entire natural camera frame without any cropping
+  ctx.filter = useNativeFilter ? buildCombinedFilterCss(filter, brightnessBoost) : 'none';
   ctx.drawImage(video, 0, 0, vw, vh, 0, 0, width, height);
   ctx.restore();
 
-  if (!useNativeFilter && filter !== 'normal') {
-    applyPixelFilterFallback(canvas, ctx, width, height, filter);
+  if (!useNativeFilter && (filter !== 'normal' || brightnessBoost !== 0)) {
+    applyPixelFilterFallback(canvas, ctx, width, height, filter, 1 + brightnessBoost / 100);
   }
 
   return canvas.toDataURL('image/jpeg', quality);
 }
 
-/**
- * Produces a compact uncropped JPEG strictly under Firestore's 160 KB string cap
- * for real-time two-person photo sharing.
- */
 export function capturePairSyncFrame(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
   filter: FilterKey,
   mirrored: boolean,
+  brightnessBoost = 0,
 ): string {
   const attempts: Array<[number, number]> = [
     [480, 0.76],
@@ -547,12 +760,12 @@ export function capturePairSyncFrame(
     [320, 0.56],
   ];
   for (const [maxW, q] of attempts) {
-    const dataUrl = captureVideoFrame(video, canvas, filter, mirrored, maxW, q);
+    const dataUrl = captureVideoFrame(video, canvas, filter, mirrored, maxW, q, brightnessBoost);
     if (dataUrl.length <= 155000) {
       return dataUrl;
     }
   }
-  return captureVideoFrame(video, canvas, filter, mirrored, 280, 0.5);
+  return captureVideoFrame(video, canvas, filter, mirrored, 280, 0.5, brightnessBoost);
 }
 
 export function loadImage(src: string): Promise<HTMLImageElement> {
@@ -564,12 +777,10 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/**
- * Preserves the full uploaded photo with zero cropping.
- */
 export async function processUploadedPhoto(
   file: File,
   filter: FilterKey,
+  brightnessBoost = 0,
 ): Promise<string> {
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -590,12 +801,12 @@ export async function processUploadedPhoto(
 
     const useNativeFilter = browserSupportsCanvasFilter();
     ctx.save();
-    ctx.filter = useNativeFilter ? FILTER_MAP[filter].css : 'none';
+    ctx.filter = useNativeFilter ? buildCombinedFilterCss(filter, brightnessBoost) : 'none';
     ctx.drawImage(img, 0, 0, width, height);
     ctx.restore();
 
-    if (!useNativeFilter && filter !== 'normal') {
-      applyPixelFilterFallback(canvas, ctx, width, height, filter);
+    if (!useNativeFilter && (filter !== 'normal' || brightnessBoost !== 0)) {
+      applyPixelFilterFallback(canvas, ctx, width, height, filter, 1 + brightnessBoost / 100);
     }
 
     return canvas.toDataURL('image/jpeg', 0.92);
@@ -619,13 +830,33 @@ export interface GenerateStripOptions {
   layoutCount: LayoutCount;
   designId: DesignId;
   stickerId?: StickerId;
+  cropMode?: CropMode;
+  cornerStyle?: CornerStyle;
   caption: string;
   showDate: boolean;
   isPaired: boolean;
   pairStyle: PairStyle;
 }
 
-function drawRoundedCardBackground(
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function drawCardBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
@@ -633,6 +864,63 @@ function drawRoundedCardBackground(
 ): void {
   ctx.fillStyle = design.bg;
   ctx.fillRect(0, 0, width, height);
+
+  if (design.isCheckered) {
+    const size = 28;
+    for (let y = 0; y < height; y += size) {
+      for (let x = 0; x < width; x += size) {
+        const dark = (Math.floor(x / size) + Math.floor(y / size)) % 2 === 0;
+        ctx.fillStyle = dark ? '#2b2420' : '#f8f2e8';
+        ctx.fillRect(x, y, size, size);
+      }
+    }
+    // Clean solid cream inner mat for legible photos & caption
+    ctx.fillStyle = '#fbf6ee';
+    ctx.fillRect(26, 26, width - 52, height - 52);
+  }
+
+  if (design.isStrawberry) {
+    ctx.fillStyle = '#fdeaf0';
+    ctx.fillRect(0, 0, width, height);
+    const size = 34;
+    ctx.fillStyle = 'rgba(235, 169, 189, 0.34)';
+    for (let x = 0; x < width; x += size * 2) {
+      ctx.fillRect(x, 0, size, height);
+    }
+    for (let y = 0; y < height; y += size * 2) {
+      ctx.fillRect(0, y, width, size);
+    }
+  }
+
+  if (design.isMidnight) {
+    const grad = ctx.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#171a26');
+    grad.addColorStop(1, '#10121b');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.strokeStyle = 'rgba(228, 196, 133, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(20, 20, width - 40, height - 40);
+  }
+
+  if (design.isNewsprint) {
+    ctx.fillStyle = '#ebe7df';
+    ctx.fillRect(0, 0, width, height);
+    ctx.strokeStyle = '#242220';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(20, 20, width - 40, height - 40);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(26, 26, width - 52, height - 52);
+  }
+
+  if (design.isInstant) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.strokeStyle = '#e7e4de';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, width - 2, height - 2);
+  }
 
   if (design.isVintage) {
     const grad = ctx.createLinearGradient(0, 0, width, height);
@@ -654,7 +942,6 @@ function drawRoundedCardBackground(
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, width, height);
 
-    // Classic double archival inner border
     ctx.strokeStyle = 'rgba(116, 86, 56, 0.35)';
     ctx.lineWidth = 2;
     ctx.strokeRect(20, 20, width - 40, height - 40);
@@ -716,6 +1003,8 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
     layoutCount,
     designId,
     stickerId = 'none',
+    cropMode = 'contain',
+    cornerStyle = 'sharp',
     caption,
     showDate,
     isPaired,
@@ -734,17 +1023,30 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
   const rows = layout.rows;
   const useDuoSplit = isPaired && pairStyle === 'duo';
 
-  const sidePad = design.hasSprockets ? 74 : design.isVintage ? 60 : isSingle ? 58 : 50;
-  const topPad = design.isVintage ? 60 : isSingle ? 58 : 50;
+  const sidePad = design.hasSprockets
+    ? 74
+    : design.isVintage || design.isCheckered || design.isMidnight || design.isNewsprint
+      ? 60
+      : isSingle
+        ? 58
+        : 50;
+  const topPad =
+    design.isVintage || design.isCheckered || design.isMidnight || design.isNewsprint
+      ? 60
+      : isSingle
+        ? 58
+        : 50;
   const gap = cols === 2 ? 20 : 24;
 
-  // Match the natural aspect ratio of captured photos so nothing gets cropped or letterboxed
-  const firstSrc = slots.find((s) => s.left || s.right);
+  // Determine cell aspect ratio: 4:3 in crop mode, or natural sample ratio in no-crop mode
   let singleRatio = 4 / 3;
-  if (firstSrc?.left || firstSrc?.right) {
-    const sample = await loadImage((firstSrc.left || firstSrc.right) as string);
-    if (sample.naturalWidth && sample.naturalHeight) {
-      singleRatio = Math.max(0.65, Math.min(2.0, sample.naturalWidth / sample.naturalHeight));
+  if (cropMode === 'contain') {
+    const firstSrc = slots.find((s) => s.left || s.right);
+    if (firstSrc?.left || firstSrc?.right) {
+      const sample = await loadImage((firstSrc.left || firstSrc.right) as string);
+      if (sample.naturalWidth && sample.naturalHeight) {
+        singleRatio = Math.max(0.65, Math.min(2.0, sample.naturalWidth / sample.naturalHeight));
+      }
     }
   }
 
@@ -753,7 +1055,7 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
     ? Math.round((cellWidth - 8) / 2 / singleRatio)
     : Math.round(cellWidth / singleRatio);
 
-  const footerHeight = isSingle ? 156 : showDate ? 126 : 102;
+  const footerHeight = isSingle || design.isInstant ? 168 : showDate ? 132 : 108;
   const width = sidePad * 2 + cellWidth * cols + gap * (cols - 1);
   const height = topPad + cellHeight * rows + gap * (rows - 1) + footerHeight;
 
@@ -766,77 +1068,109 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
     throw new Error('Could not create photo strip canvas.');
   }
 
-  drawRoundedCardBackground(ctx, width, height, design);
+  drawCardBackground(ctx, width, height, design);
 
-  // Draw each cell using contain-fit so 100% of every shot is preserved
+  const frameRadius = cornerStyle === 'rounded' ? 22 : 0;
+
+  // Helper to paint an image inside a slot using either face-safe Smart Crop or No Crop
+  const renderSlotPhoto = async (
+    src: string,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+  ): Promise<void> => {
+    const im = await loadImage(src);
+    ctx.save();
+    if (frameRadius > 0) {
+      drawRoundedRectPath(ctx, x, y, w, h, frameRadius);
+      ctx.clip();
+    }
+    if (cropMode === 'crop') {
+      const focus = await detectFaceFocus(im);
+      drawSmartCropImage(ctx, im, x, y, w, h, focus);
+    } else {
+      drawContainImage(ctx, im, x, y, w, h, design.slotBg);
+    }
+    ctx.restore();
+  };
+
   for (let idx = 0; idx < layoutCount; idx += 1) {
     const col = idx % cols;
     const row = Math.floor(idx / cols);
     const x = sidePad + col * (cellWidth + gap);
     const y = topPad + row * (cellHeight + gap);
 
+    // Slot card base + optional soft aura glow
+    ctx.save();
     if (design.isBlurAura || design.isDarkMist) {
-      ctx.save();
       ctx.shadowColor = design.isDarkMist
         ? 'rgba(255, 240, 224, 0.16)'
         : 'rgba(130, 108, 120, 0.22)';
       ctx.shadowBlur = 18;
-      ctx.fillStyle = design.slotBg;
-      ctx.fillRect(x, y, cellWidth, cellHeight);
-      ctx.restore();
+    }
+    ctx.fillStyle = design.slotBg;
+    if (frameRadius > 0) {
+      drawRoundedRectPath(ctx, x, y, cellWidth, cellHeight, frameRadius);
+      ctx.fill();
     } else {
-      ctx.fillStyle = design.slotBg;
       ctx.fillRect(x, y, cellWidth, cellHeight);
     }
+    ctx.restore();
 
     const slot = slots[idx] ?? {};
 
     if (useDuoSplit) {
       const halfGap = 8;
       const halfW = (cellWidth - halfGap) / 2;
-
       if (slot.left) {
-        const leftImg = await loadImage(slot.left);
-        drawContainImage(ctx, leftImg, x, y, halfW, cellHeight, design.slotBg);
+        await renderSlotPhoto(slot.left, x, y, halfW, cellHeight);
       }
       if (slot.right) {
-        const rightImg = await loadImage(slot.right);
-        drawContainImage(ctx, rightImg, x + halfW + halfGap, y, halfW, cellHeight, design.slotBg);
+        await renderSlotPhoto(slot.right, x + halfW + halfGap, y, halfW, cellHeight);
       }
     } else {
       const src = slot.left || slot.right;
       if (src) {
-        const im = await loadImage(src);
-        drawContainImage(ctx, im, x, y, cellWidth, cellHeight, design.slotBg);
+        await renderSlotPhoto(src, x, y, cellWidth, cellHeight);
       }
     }
 
-    if (design.isVintage) {
-      ctx.strokeStyle = 'rgba(104, 78, 52, 0.28)';
+    if (design.isVintage || design.isNewsprint) {
+      ctx.strokeStyle = design.isNewsprint
+        ? 'rgba(36, 34, 32, 0.45)'
+        : 'rgba(104, 78, 52, 0.28)';
       ctx.lineWidth = 2;
-      ctx.strokeRect(x, y, cellWidth, cellHeight);
+      if (frameRadius > 0) {
+        drawRoundedRectPath(ctx, x, y, cellWidth, cellHeight, frameRadius);
+        ctx.stroke();
+      } else {
+        ctx.strokeRect(x, y, cellWidth, cellHeight);
+      }
     }
   }
 
-  // Optional corner sticker accents on the strip
+  // Optional corner sticker accents
   if (stickerId !== 'none') {
     const glyph = STICKER_MAP[stickerId].glyph;
     ctx.save();
-    ctx.fillStyle = design.isVintage
-      ? 'rgba(130, 86, 48, 0.72)'
-      : design.isDarkMist || design.hasSprockets
-        ? 'rgba(244, 218, 198, 0.85)'
-        : designId === 'terracotta' || designId === 'sage'
-          ? 'rgba(255, 249, 242, 0.88)'
-          : 'rgba(217, 109, 69, 0.85)';
+    ctx.fillStyle = design.isMidnight
+      ? '#e4c485'
+      : design.isVintage
+        ? 'rgba(130, 86, 48, 0.72)'
+        : design.isDarkMist || design.hasSprockets
+          ? 'rgba(244, 218, 198, 0.85)'
+          : designId === 'terracotta' || designId === 'sage'
+            ? 'rgba(255, 249, 242, 0.88)'
+            : 'rgba(217, 109, 69, 0.85)';
     ctx.font = '600 28px "DM Sans", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(glyph, sidePad - 12, topPad - 10);
     ctx.fillText(glyph, width - sidePad + 12, topPad - 10);
     ctx.font = '600 24px "DM Sans", sans-serif';
-    ctx.fillText(glyph, sidePad + 16, height - footerHeight / 2);
-    ctx.fillText(glyph, width - sidePad - 16, height - footerHeight / 2);
+    ctx.fillText(glyph, sidePad + 18, height - footerHeight / 2);
+    ctx.fillText(glyph, width - sidePad - 18, height - footerHeight / 2);
     ctx.restore();
   }
 
@@ -848,11 +1182,13 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = design.captionColor;
-  ctx.font = design.isVintage
-    ? `italic 600 ${isSingle ? 28 : 24}px "Playfair Display", Georgia, serif`
+
+  const useSerif = design.isVintage || design.isInstant || design.isNewsprint;
+  ctx.font = useSerif
+    ? `${design.isNewsprint ? '700' : 'italic 600'} ${isSingle || design.isInstant ? 30 : 24}px "Playfair Display", Georgia, serif`
     : `500 ${isSingle ? 24 : 21}px "DM Mono", monospace`;
   ctx.fillText(
-    design.isVintage ? cleanCaption : spacedCaption,
+    useSerif ? cleanCaption : spacedCaption,
     width / 2,
     showDate ? footerCenterY - 14 : footerCenterY,
   );
@@ -890,6 +1226,32 @@ export async function generateStripThumbnail(blob: Blob, maxWidth = 360): Promis
     if (!ctx) throw new Error('Could not create thumbnail canvas.');
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL('image/jpeg', 0.8);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function copyBlobAsPng(blob: Blob): Promise<boolean> {
+  if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
+    return false;
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await loadImage(url);
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    ctx.drawImage(img, 0, 0);
+    const pngBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/png'),
+    );
+    if (!pngBlob) return false;
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+    return true;
+  } catch {
+    return false;
   } finally {
     URL.revokeObjectURL(url);
   }

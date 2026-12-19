@@ -6,7 +6,19 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Images, LogOut, User as UserIcon, Volume2, VolumeX } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Crop,
+  Images,
+  LogOut,
+  Maximize2,
+  Sun,
+  SwitchCamera,
+  User as UserIcon,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { ChatRoom } from './components/ChatRoom';
 import { GalleryDrawer } from './components/GalleryDrawer';
@@ -26,6 +38,7 @@ import {
 import {
   capturePairSyncFrame,
   captureVideoFrame,
+  copyBlobAsPng,
   DESIGN_MAP,
   DESIGNS,
   FILTER_MAP,
@@ -43,8 +56,11 @@ import { playChatPing, playCountdownBeep, playShutterClick } from './lib/sound';
 import {
   type BoothConfig,
   type ChatMessage,
+  type CornerStyle,
+  type CropMode,
   type DesignId,
   type LayoutCount,
+  type LightMode,
   makeSafeId,
   type MemberRole,
   type PairStyle,
@@ -59,10 +75,16 @@ import {
 
 const DESIGN_SWATCH_BG: Record<DesignId, string> = {
   cream: 'bg-[#fffdf9] border-[#d6cbc0]',
+  instant: 'instant-bg border-[#d9d5ce]',
   vintage: 'vintage-paper-bg border-[#bfa684]',
   blur: 'blur-aura-bg border-[#d9ced6]',
   mist: 'darkroom-mist-bg border-[#3b3634]',
   film: 'bg-[#1f1c19] border-[#1f1c19]',
+  checkered: 'checkered-bg border-[#8f8276]',
+  midnight: 'midnight-gold-bg border-[#c9a96e]',
+  newsprint: 'newsprint-bg border-[#4f4b45]',
+  strawberry: 'strawberry-bg border-[#e3a8bb]',
+  matcha: 'matcha-bg border-[#9bae84]',
   terracotta: 'bg-[#d96d45] border-[#b85430]',
   sage: 'bg-[#7d9276] border-[#64795d]',
   blush: 'bg-[#efd9d2] border-[#dbb9ae]',
@@ -94,6 +116,20 @@ const AVATAR_BG: Record<string, string> = {
   '#564b43': 'bg-[#564b43]',
 };
 
+const LIGHT_ORDER: LightMode[] = ['off', 'warm', 'cool', 'pink'];
+const LIGHT_LABELS: Record<LightMode, string> = {
+  off: 'Light',
+  warm: 'Warm',
+  cool: 'Cool',
+  pink: 'Pink',
+};
+const LIGHT_OVERLAY_CLASS: Record<LightMode, string> = {
+  off: '',
+  warm: 'ring-light-warm',
+  cool: 'ring-light-cool',
+  pink: 'ring-light-pink',
+};
+
 const NAME_STORAGE_KEY = 'miksphotobooth_nickname';
 const TIMER_OPTIONS: TimerSeconds[] = [3, 5, 10];
 
@@ -120,6 +156,7 @@ export default function App() {
   const soundEnabledRef = useRef(true);
   const timerSecondsRef = useRef<TimerSeconds>(3);
   const chatOpenRef = useRef(true);
+  const brightnessRef = useRef(0);
 
   // Account & Gallery state (device-local — works on any free hosting site)
   const [account, setAccount] = useState<UserAccount | null>(() => getActiveAccount());
@@ -158,9 +195,12 @@ export default function App() {
   const [hostPairPhotos, setHostPairPhotos] = useState<Record<number, string>>({});
   const [guestPairPhotos, setGuestPairPhotos] = useState<Record<number, string>>({});
 
-  // Camera & Booth state
+  // Camera, lighting & booth state
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraLoading, setCameraLoading] = useState(false);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [lightMode, setLightMode] = useState<LightMode>('off');
+  const [brightnessBoost, setBrightnessBoost] = useState(0);
   const [filter, setFilter] = useState<FilterKey>('normal');
   const [mirror, setMirror] = useState(true);
   const [timerSeconds, setTimerSeconds] = useState<TimerSeconds>(3);
@@ -168,16 +208,20 @@ export default function App() {
   const [layoutCount, setLayoutCount] = useState<LayoutCount>(3);
   const [designId, setDesignId] = useState<DesignId>('cream');
   const [stickerId, setStickerId] = useState<StickerId>('none');
+  const [cropMode, setCropMode] = useState<CropMode>('contain');
+  const [cornerStyle, setCornerStyle] = useState<CornerStyle>('sharp');
   const [pairStyle, setPairStyle] = useState<PairStyle>('duo');
   const [caption, setCaption] = useState('MIKSPHOTOBOOTH ✳');
   const [showDate, setShowDate] = useState(true);
 
-  // Solo captured photos
+  // Solo captured photos & single-frame retake
   const [soloPhotos, setSoloPhotos] = useState<string[]>([]);
+  const [retakingSlot, setRetakingSlot] = useState<number | null>(null);
 
   // Session feedback state
   const [busy, setBusy] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [copiedImage, setCopiedImage] = useState(false);
   const [countdownText, setCountdownText] = useState('');
   const [countdownTick, setCountdownTick] = useState(0);
   const [flashTick, setFlashTick] = useState(0);
@@ -187,7 +231,7 @@ export default function App() {
 
   const isPaired = roomState === 'connected';
 
-  // Keep refs synchronized for async capture loops & WebRTC callbacks
+  // Keep refs synchronized for async loops & WebRTC callbacks
   useEffect(() => {
     filterRef.current = filter;
   }, [filter]);
@@ -225,9 +269,21 @@ export default function App() {
   }, [timerSeconds]);
 
   useEffect(() => {
+    brightnessRef.current = brightnessBoost;
+  }, [brightnessBoost]);
+
+  useEffect(() => {
     chatOpenRef.current = chatOpen;
     if (chatOpen) setUnreadCount(0);
   }, [chatOpen]);
+
+  // Apply live exposure boost CSS on the <video> element without inline style clutter
+  const previewVideoFilterStyle = useMemo(() => {
+    const base = FILTER_MAP[filter].css;
+    const factor = Number((1 + brightnessBoost / 100).toFixed(2));
+    if (Math.abs(factor - 1) < 0.01) return undefined;
+    return { filter: base === 'none' ? `brightness(${factor})` : `${base} brightness(${factor})` };
+  }, [filter, brightnessBoost]);
 
   const handleChangeMyName = useCallback((value: string) => {
     setMyName(value);
@@ -257,16 +313,30 @@ export default function App() {
     setStatus('Logged out. Your local keepsakes remain safely stored on this device.');
   }, []);
 
+  const handleCycleLight = useCallback(() => {
+    setLightMode((prev) => {
+      const next = LIGHT_ORDER[(LIGHT_ORDER.indexOf(prev) + 1) % LIGHT_ORDER.length];
+      if (next !== 'off' && brightnessBoost === 0) {
+        setBrightnessBoost(12);
+      } else if (next === 'off' && brightnessBoost === 12) {
+        setBrightnessBoost(0);
+      }
+      return next;
+    });
+  }, [brightnessBoost]);
+
   const currentConfig: BoothConfig = useMemo(
     () => ({
       layoutCount,
       designId,
       pairStyle,
       stickerId,
+      cropMode,
+      cornerStyle,
       caption: sanitizeCaption(caption),
       showDate,
     }),
-    [layoutCount, designId, pairStyle, stickerId, caption, showDate],
+    [layoutCount, designId, pairStyle, stickerId, cropMode, cornerStyle, caption, showDate],
   );
 
   const applyRemoteConfig = useCallback((cfg: BoothConfig) => {
@@ -274,6 +344,8 @@ export default function App() {
     setDesignId(cfg.designId);
     setPairStyle(cfg.pairStyle);
     setStickerId(cfg.stickerId ?? 'none');
+    setCropMode(cfg.cropMode ?? 'contain');
+    setCornerStyle(cfg.cornerStyle ?? 'sharp');
     setCaption(sanitizeCaption(cfg.caption));
     setShowDate(Boolean(cfg.showDate));
   }, []);
@@ -347,12 +419,16 @@ export default function App() {
               captureCanvasRef.current,
               filterRef.current,
               mirrorRef.current,
+              960,
+              0.92,
+              brightnessRef.current,
             );
             const syncJpeg = capturePairSyncFrame(
               videoRef.current,
               syncCanvasRef.current,
               filterRef.current,
               mirrorRef.current,
+              brightnessRef.current,
             );
 
             if (role === 'host') {
@@ -435,10 +511,7 @@ export default function App() {
         setStatus('Cleared! Start a new duo session whenever you are both ready.');
       },
       onChat: (msg) => {
-        setChatMessages((prev) => [
-          ...prev,
-          { ...msg, mine: false },
-        ]);
+        setChatMessages((prev) => [...prev, { ...msg, mine: false }]);
         setPartnerTyping(false);
         if (!chatOpenRef.current) {
           setUnreadCount((c) => c + 1);
@@ -497,6 +570,7 @@ export default function App() {
     setCameraReady(false);
     setBusy(false);
     setCountdownText('');
+    setRetakingSlot(null);
     roomClientRef.current?.sendCameraReady(false);
   }, []);
 
@@ -623,6 +697,22 @@ export default function App() {
     [broadcastConfig],
   );
 
+  const handleSelectCropMode = useCallback(
+    (nextCrop: CropMode) => {
+      setCropMode(nextCrop);
+      broadcastConfig({ cropMode: nextCrop });
+    },
+    [broadcastConfig],
+  );
+
+  const handleSelectCornerStyle = useCallback(
+    (nextStyle: CornerStyle) => {
+      setCornerStyle(nextStyle);
+      broadcastConfig({ cornerStyle: nextStyle });
+    },
+    [broadcastConfig],
+  );
+
   const handleSelectPairStyle = useCallback(
     (nextStyle: PairStyle) => {
       setPairStyle(nextStyle);
@@ -648,62 +738,69 @@ export default function App() {
     [broadcastConfig],
   );
 
-  // Camera enable / disable
-  const enableCamera = useCallback(async () => {
-    if (cameraLoading) return;
+  // Camera enable / switch / disable
+  const startCameraWithFacing = useCallback(
+    async (mode: 'user' | 'environment') => {
+      if (cameraLoading) return;
 
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setStatus(
-        'Camera access is unavailable here. Open this site over HTTPS or localhost, or upload photos instead.',
-      );
-      return;
-    }
-
-    setCameraLoading(true);
-    stopCamera();
-
-    try {
-      const nextStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 1280 },
-          height: { ideal: 960 },
-        },
-        audio: false,
-      });
-
-      streamRef.current = nextStream;
-      const video = videoRef.current;
-      if (!video) {
-        nextStream.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setStatus(
+          'Camera access is unavailable here. Open this site over HTTPS or localhost, or upload photos instead.',
+        );
         return;
       }
 
-      video.srcObject = nextStream;
-      await video.play();
-      setCameraReady(true);
-      roomClientRef.current?.sendCameraReady(true);
-      setStatus(
-        isPaired
-          ? 'Camera ready! Start your duo session when both of you are set.'
-          : 'Camera ready! Pick a look, timer, design, and start your session.',
-      );
-    } catch (err) {
-      const errorName = err instanceof Error ? err.name : '';
-      if (errorName === 'NotAllowedError' || errorName === 'PermissionDeniedError') {
+      setCameraLoading(true);
+      stopCamera();
+
+      try {
+        const nextStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: mode,
+            width: { ideal: 1280 },
+            height: { ideal: 960 },
+          },
+          audio: false,
+        });
+
+        streamRef.current = nextStream;
+        const video = videoRef.current;
+        if (!video) {
+          nextStream.getTracks().forEach((track) => track.stop());
+          streamRef.current = null;
+          return;
+        }
+
+        video.srcObject = nextStream;
+        await video.play();
+        setFacingMode(mode);
+        if (mode === 'environment') {
+          setMirror(false);
+        }
+        setCameraReady(true);
+        roomClientRef.current?.sendCameraReady(true);
         setStatus(
-          'Camera permission was blocked. Allow camera access in browser settings, or upload photos.',
+          isPaired
+            ? 'Camera ready! Start your duo session when both of you are set.'
+            : 'Camera ready! Try the Light button if your room is dark.',
         );
-      } else if (errorName === 'NotFoundError' || errorName === 'DevicesNotFoundError') {
-        setStatus('No camera was found on this device. Connect a webcam or upload photos instead.');
-      } else {
-        setStatus('Could not start the camera. Check that no other app is using it and try again.');
+      } catch (err) {
+        const errorName = err instanceof Error ? err.name : '';
+        if (errorName === 'NotAllowedError' || errorName === 'PermissionDeniedError') {
+          setStatus(
+            'Camera permission was blocked. Allow camera access in browser settings, or upload photos.',
+          );
+        } else if (errorName === 'NotFoundError' || errorName === 'DevicesNotFoundError') {
+          setStatus('No camera found for that angle. Try switching back or uploading photos.');
+        } else {
+          setStatus('Could not start the camera. Check that no other app is using it and try again.');
+        }
+      } finally {
+        setCameraLoading(false);
       }
-    } finally {
-      setCameraLoading(false);
-    }
-  }, [cameraLoading, isPaired, stopCamera]);
+    },
+    [cameraLoading, isPaired, stopCamera],
+  );
 
   const handleCameraButtonClick = useCallback(() => {
     if (cameraReady) {
@@ -711,10 +808,20 @@ export default function App() {
       setStatus('Camera turned off. Enable it again whenever you are ready.');
       return;
     }
-    void enableCamera();
-  }, [cameraReady, enableCamera, stopCamera]);
+    void startCameraWithFacing(facingMode);
+  }, [cameraReady, facingMode, startCameraWithFacing, stopCamera]);
 
-  // Solo countdown helper with timer & sound support
+  const handleSwitchCamera = useCallback(() => {
+    if (busy || cameraLoading) return;
+    const nextMode = facingMode === 'user' ? 'environment' : 'user';
+    if (cameraReady) {
+      void startCameraWithFacing(nextMode);
+    } else {
+      setFacingMode(nextMode);
+    }
+  }, [busy, cameraLoading, cameraReady, facingMode, startCameraWithFacing]);
+
+  // Solo countdown helper
   const runSoloCountdown = useCallback(async (token: number): Promise<boolean> => {
     const seconds: number = timerSecondsRef.current;
     for (let n = seconds; n >= 1; n -= 1) {
@@ -735,7 +842,59 @@ export default function App() {
     return true;
   }, []);
 
-  // Start session (Solo OR Synced Paired Duo)
+  // Retake a single frame in solo mode
+  const handleRetakeSingleSlot = useCallback(
+    async (slotIndex: number) => {
+      if (busy || isPaired || !cameraReady || !videoRef.current || !captureCanvasRef.current) {
+        if (!cameraReady && !isPaired) {
+          setStatus('Enable your camera to retake this frame.');
+        }
+        return;
+      }
+
+      const token = sessionTokenRef.current + 1;
+      sessionTokenRef.current = token;
+      setBusy(true);
+      setRetakingSlot(slotIndex);
+      setStatus(`Retaking photo ${slotIndex + 1} — get ready!`);
+
+      try {
+        const completed = await runSoloCountdown(token);
+        if (!completed || !videoRef.current || !captureCanvasRef.current) return;
+
+        setFlashTick((t) => t + 1);
+        if (soundEnabledRef.current) {
+          playShutterClick();
+        }
+        const replacement = captureVideoFrame(
+          videoRef.current,
+          captureCanvasRef.current,
+          filterRef.current,
+          mirrorRef.current,
+          960,
+          0.92,
+          brightnessRef.current,
+        );
+        setSoloPhotos((prev) => {
+          const next = [...prev];
+          next[slotIndex] = replacement;
+          return next;
+        });
+        setStatus(`Updated photo ${slotIndex + 1}!`);
+      } catch {
+        setStatus('Could not retake that frame. Please try again.');
+      } finally {
+        if (sessionTokenRef.current === token) {
+          setBusy(false);
+          setRetakingSlot(null);
+          setCountdownText('');
+        }
+      }
+    },
+    [busy, cameraReady, isPaired, runSoloCountdown],
+  );
+
+  // Start full session (Solo OR Synced Paired Duo)
   const startSession = useCallback(async () => {
     if (busy) return;
 
@@ -774,6 +933,9 @@ export default function App() {
           captureCanvasRef.current,
           filterRef.current,
           mirrorRef.current,
+          960,
+          0.92,
+          brightnessRef.current,
         );
         captured.push(dataUrl);
         setSoloPhotos([...captured]);
@@ -784,7 +946,7 @@ export default function App() {
       }
 
       if (sessionTokenRef.current === token) {
-        setStatus('Your keepsake is ready! Customize the design, stickers, or download it.');
+        setStatus('Strip ready! Click any photo on the strip to retake just that frame.');
       }
     } catch {
       if (sessionTokenRef.current === token) {
@@ -830,6 +992,7 @@ export default function App() {
     if (busy) return;
     sessionTokenRef.current += 1;
     setCountdownText('');
+    setRetakingSlot(null);
 
     if (isPaired) {
       const nextRoundId = makeSafeId('rnd');
@@ -859,6 +1022,8 @@ export default function App() {
         layoutCount,
         designId,
         stickerId,
+        cropMode,
+        cornerStyle,
         caption,
         showDate,
         isPaired,
@@ -867,7 +1032,6 @@ export default function App() {
       const slug = isPaired ? 'duo' : `${layoutCount}-shot`;
       triggerBlobDownload(blob, `miksphotobooth-${slug}-${designId}.jpg`);
 
-      // Also save a compact keepsake copy to the user's Gallery
       try {
         const thumbnail = await generateStripThumbnail(blob, 360);
         const saved = saveToGallery(account?.id ?? null, {
@@ -894,6 +1058,52 @@ export default function App() {
   }, [
     account?.id,
     caption,
+    cornerStyle,
+    cropMode,
+    designId,
+    displaySlots,
+    downloading,
+    filledCount,
+    isPaired,
+    layoutCount,
+    pairStyle,
+    showDate,
+    stickerId,
+  ]);
+
+  const handleCopyStrip = useCallback(async () => {
+    if (filledCount === 0 || downloading) return;
+    setDownloading(true);
+    try {
+      const blob = await generateStripBlob({
+        slots: displaySlots,
+        layoutCount,
+        designId,
+        stickerId,
+        cropMode,
+        cornerStyle,
+        caption,
+        showDate,
+        isPaired,
+        pairStyle,
+      });
+      const ok = await copyBlobAsPng(blob);
+      if (ok) {
+        setCopiedImage(true);
+        setStatus('Strip copied! Paste it directly into Messenger, Discord, or iMessage.');
+        window.setTimeout(() => setCopiedImage(false), 2000);
+      } else {
+        setStatus('Clipboard image copy is not supported here—use Download strip instead.');
+      }
+    } catch {
+      setStatus('Could not copy the strip right now.');
+    } finally {
+      setDownloading(false);
+    }
+  }, [
+    caption,
+    cornerStyle,
+    cropMode,
     designId,
     displaySlots,
     downloading,
@@ -940,7 +1150,9 @@ export default function App() {
       setStatus('Adding your photos to the keepsake…');
       try {
         const processed = await Promise.all(
-          toProcess.map((file) => processUploadedPhoto(file, filterRef.current)),
+          toProcess.map((file) =>
+            processUploadedPhoto(file, filterRef.current, brightnessRef.current),
+          ),
         );
         const nextPhotos =
           soloPhotos.length >= layoutCount
@@ -949,7 +1161,7 @@ export default function App() {
 
         setSoloPhotos(nextPhotos);
         if (nextPhotos.length === layoutCount) {
-          setStatus('Your keepsake is ready! Customize the design or download it.');
+          setStatus('Your keepsake is ready! Toggle Smart crop or No crop anytime.');
         } else {
           setStatus(
             `Added ${nextPhotos.length} of ${layoutCount} photos. Upload ${
@@ -970,498 +1182,659 @@ export default function App() {
   const displayOwnerName = account?.displayName || myName.trim() || 'Your';
 
   return (
-    <main className="mx-auto max-w-[1180px] px-[15px] py-[17px] md:px-[34px] md:pt-[22px] md:pb-[22px]">
-      {/* Topbar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-[15px]">
-        <a
-          href="#"
-          className="flex items-center text-[19px] font-bold tracking-[-0.5px] text-ink no-underline"
-        >
-          <span className="animate-gentle-spin mr-[7px] inline-block text-[23px] leading-none text-accent">
-            ✳
-          </span>
-          <span>
-            miks<span className="font-serif font-semibold text-accent italic">photobooth</span>
-          </span>
-        </a>
+    <>
+      {/* Full-viewport softbox Ring Light overlay for dark rooms */}
+      {lightMode !== 'off' && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none fixed inset-0 z-40 transition-all duration-300 ${LIGHT_OVERLAY_CLASS[lightMode]}`}
+        />
+      )}
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setGalleryOpen(true)}
-            className="flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-line bg-surface px-3 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
+      <main className="relative z-10 mx-auto max-w-[1180px] px-[15px] py-[17px] md:px-[34px] md:pt-[22px] md:pb-[22px]">
+        {/* Topbar */}
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-[15px]">
+          <a
+            href="#"
+            className="flex items-center text-[19px] font-bold tracking-[-0.5px] text-ink no-underline"
           >
-            <Images size={13} className="text-accent" />
-            <span>Gallery</span>
-            {galleryItems.length > 0 && (
-              <span className="rounded bg-mat px-1.5 py-0.5 font-mono text-[9px] text-ink">
-                {galleryItems.length}
-              </span>
-            )}
-          </button>
-
-          {account ? (
-            <div className="flex items-center gap-2 rounded-[5px] border border-line bg-surface py-1 pr-2 pl-1.5">
-              <span
-                className={`flex h-6 w-6 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-white ${
-                  AVATAR_BG[account.avatarColor] ?? 'bg-accent'
-                }`}
-              >
-                {account.displayName.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="hidden max-w-[100px] truncate text-[11px] font-semibold text-ink sm:inline">
-                {account.displayName}
-              </span>
-              <button
-                type="button"
-                onClick={handleLogOut}
-                title="Log out"
-                aria-label="Log out"
-                className="flex cursor-pointer items-center border-0 bg-transparent p-1 text-muted hover:text-ink"
-              >
-                <LogOut size={13} />
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setAuthModalMode('login')}
-                className="cursor-pointer rounded-[5px] border border-line bg-surface px-3 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
-              >
-                Log in
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuthModalMode('signup')}
-                className="flex cursor-pointer items-center gap-1 rounded-[5px] border-0 bg-ink px-3 py-1.5 font-sans text-[11px] font-semibold text-white transition-colors hover:bg-accent"
-              >
-                <UserIcon size={12} />
-                Sign up
-              </button>
-            </div>
-          )}
-        </div>
-      </header>
-
-      {/* Hero Intro */}
-      <section className="pt-[24px] pb-[18px] md:pt-[28px] md:pb-[20px]">
-        <p className="m-0 mb-[7px] font-mono text-[10px] tracking-[1.4px] text-accent">
-          YOUR COZY ONLINE PHOTO BOOTH
-        </p>
-        <h1 className="m-0 text-[clamp(38px,5.5vw,58px)] leading-[0.98] font-bold tracking-[-2.6px] text-ink">
-          Snap, chat &amp; keep every{' '}
-          <em className="font-serif font-semibold text-accent italic">moment.</em>
-        </h1>
-        <p className="mt-[10px] mb-0 text-[14px] text-muted">
-          Strike a pose solo, or pair with a friend using a room code—complete with live chat.
-        </p>
-      </section>
-
-      {/* Duo Pairing Bar */}
-      <PairPanel
-        roomState={roomState}
-        roomCode={roomCode}
-        initialJoinCode={initialJoinCode}
-        myName={account?.displayName || myName}
-        onChangeMyName={handleChangeMyName}
-        partnerName={partnerName}
-        partnerCameraReady={partnerCameraReady}
-        pairStyle={pairStyle}
-        onChangePairStyle={handleSelectPairStyle}
-        onCreateRoom={handleCreateRoom}
-        onJoinRoom={handleJoinRoom}
-        onLeaveRoom={handleLeaveRoom}
-        roomError={roomError}
-        busy={busy}
-        chatOpen={chatOpen}
-        unreadCount={unreadCount}
-        onToggleChat={() => setChatOpen((prev) => !prev)}
-      />
-
-      {/* Main Booth Grid */}
-      <section className="grid grid-cols-1 items-stretch gap-[14px] lg:grid-cols-[1.12fr_0.88fr] lg:gap-[22px]">
-        {/* Camera Side */}
-        <div className="flex flex-col rounded-[13px] border border-line bg-surface p-[13px] shadow-[0_2px_12px_rgba(39,35,31,0.03)] md:p-[17px]">
-          <div className="mb-[12px] flex items-center justify-between font-mono text-[10px] tracking-[1.3px] text-muted">
-            <span className="flex items-center">
-              <i
-                className={`mr-[7px] inline-block h-[7px] w-[7px] rounded-full transition-colors ${
-                  cameraReady ? 'bg-live' : 'bg-muted/45'
-                }`}
-              />
-              {isPaired ? 'YOUR CAMERA · PAIRED' : 'CAMERA PREVIEW'}
+            <span className="animate-gentle-spin mr-[7px] inline-block text-[23px] leading-none text-accent">
+              ✳
             </span>
             <span>
-              {filledCount} / {layoutCount}
+              miks<span className="font-serif font-semibold text-accent italic">photobooth</span>
             </span>
-          </div>
+          </a>
 
-          <div className="relative grid aspect-[4/3] place-items-center overflow-hidden rounded-[7px] bg-booth-dark">
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`h-full w-full object-contain ${activeFilter.className} ${
-                cameraReady ? 'block' : 'hidden'
-              } ${mirror ? '-scale-x-100' : ''}`}
-            />
-            <canvas ref={captureCanvasRef} className="hidden" />
-            <canvas ref={syncCanvasRef} className="hidden" />
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={handleUploadChange}
-              className="hidden"
-              aria-label="Upload photos for strip"
-            />
-
-            {!cameraReady && (
-              <div className="flex flex-col items-center justify-center gap-[7px] px-6 text-center text-[#e8ded2]">
-                <div className="text-[45px] leading-none text-accent">◎</div>
-                <strong className="text-[14px] font-semibold">Your camera goes here</strong>
-                <span className="text-[11px] text-[#b9afa4]">Allow camera access to begin</span>
-                {!isPaired && (
-                  <button
-                    type="button"
-                    onClick={() => !busy && fileInputRef.current?.click()}
-                    disabled={busy}
-                    className="mt-2 cursor-pointer border-0 bg-transparent font-mono text-[10px] tracking-[0.8px] text-[#e8ded2]/80 underline decoration-[#e8ded2]/40 underline-offset-4 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    or upload {layoutCount} {layoutCount === 1 ? 'photo' : 'photos'}
-                  </button>
-                )}
-              </div>
-            )}
-
-            {flashTick > 0 && (
-              <div
-                key={flashTick}
-                aria-hidden="true"
-                className="animate-shutter-flash pointer-events-none absolute inset-0 bg-white"
-              />
-            )}
-
-            <div
-              aria-live="polite"
-              className="pointer-events-none absolute inset-0 flex items-center justify-center"
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCycleLight}
+              title="Toggle screen ring light for dark rooms"
+              className={`flex cursor-pointer items-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 font-sans text-[11px] font-semibold transition-colors ${
+                lightMode !== 'off'
+                  ? 'border-accent bg-accent text-white'
+                  : 'border-line bg-surface text-ink hover:border-accent'
+              }`}
             >
-              {countdownText && (
-                <span
-                  key={countdownTick}
-                  className="animate-countdown-pop text-[90px] font-bold text-white [text-shadow:0_3px_20px_rgba(0,0,0,0.55)]"
-                >
-                  {countdownText}
+              <Sun size={13} />
+              <span className="hidden sm:inline">{LIGHT_LABELS[lightMode]}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setGalleryOpen(true)}
+              className="flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-line bg-surface px-3 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
+            >
+              <Images size={13} className="text-accent" />
+              <span>Gallery</span>
+              {galleryItems.length > 0 && (
+                <span className="rounded bg-mat px-1.5 py-0.5 font-mono text-[9px] text-ink">
+                  {galleryItems.length}
                 </span>
               )}
-            </div>
+            </button>
 
-            <div className="pointer-events-none absolute top-[12px] left-[12px] h-[17px] w-[17px] border-t border-l border-white/55" />
-            <div className="pointer-events-none absolute top-[12px] right-[12px] h-[17px] w-[17px] border-t border-r border-white/55" />
-            <div className="pointer-events-none absolute bottom-[12px] left-[12px] h-[17px] w-[17px] border-b border-l border-white/55" />
-            <div className="pointer-events-none absolute right-[12px] bottom-[12px] h-[17px] w-[17px] border-r border-b border-white/55" />
-          </div>
-
-          {/* Camera controls: Filters, Timer, Sound, Mirror */}
-          <div className="pt-[13px]">
-            <div className="mb-[8px] flex flex-wrap items-center justify-between gap-2">
-              <span className="font-mono text-[10px] tracking-[1.3px] text-muted">
-                LOOK · {activeFilter.label.toUpperCase()}
-              </span>
-
-              <div className="flex items-center gap-3">
-                <div className="flex items-center rounded-[4px] border border-line bg-paper p-0.5">
-                  {TIMER_OPTIONS.map((sec) => (
-                    <button
-                      key={sec}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setTimerSeconds(sec)}
-                      className={`cursor-pointer rounded-[3px] border-0 px-1.5 py-0.5 font-mono text-[9px] font-medium transition-colors ${
-                        timerSeconds === sec
-                          ? 'bg-ink text-white'
-                          : 'bg-transparent text-muted hover:text-ink'
-                      }`}
-                    >
-                      {sec}s
-                    </button>
-                  ))}
-                </div>
-
+            {account ? (
+              <div className="flex items-center gap-2 rounded-[5px] border border-line bg-surface py-1 pr-2 pl-1.5">
+                <span
+                  className={`flex h-6 w-6 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-white ${
+                    AVATAR_BG[account.avatarColor] ?? 'bg-accent'
+                  }`}
+                >
+                  {account.displayName.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="hidden max-w-[100px] truncate text-[11px] font-semibold text-ink sm:inline">
+                  {account.displayName}
+                </span>
                 <button
                   type="button"
-                  onClick={() => setSoundEnabled((prev) => !prev)}
-                  aria-label={soundEnabled ? 'Mute booth sounds' : 'Enable booth sounds'}
-                  title={soundEnabled ? 'Sound on' : 'Sound muted'}
-                  className="flex cursor-pointer items-center border-0 bg-transparent p-0 text-muted hover:text-ink"
+                  onClick={handleLogOut}
+                  title="Log out"
+                  aria-label="Log out"
+                  className="flex cursor-pointer items-center border-0 bg-transparent p-1 text-muted hover:text-ink"
                 >
-                  {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                  <LogOut size={13} />
                 </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAuthModalMode('login')}
+                  className="cursor-pointer rounded-[5px] border border-line bg-surface px-3 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
+                >
+                  Log in
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthModalMode('signup')}
+                  className="flex cursor-pointer items-center gap-1 rounded-[5px] border-0 bg-ink px-3 py-1.5 font-sans text-[11px] font-semibold text-white transition-colors hover:bg-accent"
+                >
+                  <UserIcon size={12} />
+                  Sign up
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
 
-                <label className="flex cursor-pointer items-center gap-[5px] font-sans text-[12px] text-muted select-none">
-                  <input
-                    id="mirror"
-                    type="checkbox"
-                    checked={mirror}
-                    onChange={(e) => setMirror(e.target.checked)}
-                    className="accent-accent"
-                  />
-                  Mirror
-                </label>
+        {/* Hero Intro */}
+        <section className="pt-[24px] pb-[18px] md:pt-[28px] md:pb-[20px]">
+          <p className="m-0 mb-[7px] font-mono text-[10px] tracking-[1.4px] text-accent">
+            YOUR COZY ONLINE PHOTO BOOTH
+          </p>
+          <h1 className="m-0 text-[clamp(38px,5.5vw,58px)] leading-[0.98] font-bold tracking-[-2.6px] text-ink">
+            Snap, chat &amp; keep every{' '}
+            <em className="font-serif font-semibold text-accent italic">moment.</em>
+          </h1>
+          <p className="mt-[10px] mb-0 text-[14px] text-muted">
+            Strike a pose solo, or pair with a friend using a room code—complete with live chat.
+          </p>
+        </section>
+
+        {/* Duo Pairing Bar */}
+        <PairPanel
+          roomState={roomState}
+          roomCode={roomCode}
+          initialJoinCode={initialJoinCode}
+          myName={account?.displayName || myName}
+          onChangeMyName={handleChangeMyName}
+          partnerName={partnerName}
+          partnerCameraReady={partnerCameraReady}
+          pairStyle={pairStyle}
+          onChangePairStyle={handleSelectPairStyle}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onLeaveRoom={handleLeaveRoom}
+          roomError={roomError}
+          busy={busy}
+          chatOpen={chatOpen}
+          unreadCount={unreadCount}
+          onToggleChat={() => setChatOpen((prev) => !prev)}
+        />
+
+        {/* Main Booth Grid */}
+        <section className="grid grid-cols-1 items-stretch gap-[14px] lg:grid-cols-[1.12fr_0.88fr] lg:gap-[22px]">
+          {/* Camera Side */}
+          <div className="flex flex-col rounded-[13px] border border-line bg-surface p-[13px] shadow-[0_2px_12px_rgba(39,35,31,0.03)] md:p-[17px]">
+            <div className="mb-[12px] flex items-center justify-between font-mono text-[10px] tracking-[1.3px] text-muted">
+              <span className="flex items-center">
+                <i
+                  className={`mr-[7px] inline-block h-[7px] w-[7px] rounded-full transition-colors ${
+                    cameraReady ? 'bg-live' : 'bg-muted/45'
+                  }`}
+                />
+                {isPaired ? 'YOUR CAMERA · PAIRED' : 'CAMERA PREVIEW'}
+              </span>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleSwitchCamera}
+                  disabled={busy || cameraLoading}
+                  title="Switch front/back camera"
+                  className="flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-mono text-[9px] tracking-[1px] text-muted hover:text-ink disabled:opacity-40"
+                >
+                  <SwitchCamera size={12} />
+                  {facingMode === 'user' ? 'FRONT' : 'BACK'}
+                </button>
+                <span>
+                  {filledCount} / {layoutCount}
+                </span>
               </div>
             </div>
 
-            <div className="soft-scroll mb-[13px] flex gap-[6px] overflow-x-auto pb-1.5">
-              {FILTERS.map((opt) => {
-                const selected = filter === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setFilter(opt.value)}
-                    className={`flex shrink-0 cursor-pointer items-center gap-[6px] rounded-[5px] border px-[9px] py-[6px] font-sans text-[11px] font-medium transition-colors ${
-                      selected
-                        ? 'border-ink bg-ink text-white'
-                        : 'border-line bg-paper text-ink hover:border-accent/60'
-                    }`}
-                  >
-                    <span
-                      className={`h-[10px] w-[10px] rounded-full border border-black/15 ${FILTER_SWATCH_BG[opt.value]}`}
-                    />
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex gap-[9px]">
-              <button
-                type="button"
-                onClick={handleCameraButtonClick}
-                disabled={busy || cameraLoading}
-                className="cursor-pointer rounded-[5px] border-0 bg-mat px-[11px] py-[12px] font-sans text-[12px] font-semibold text-ink transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-mat-hover disabled:cursor-not-allowed disabled:opacity-40 md:px-[15px]"
-              >
-                {cameraLoading
-                  ? 'Starting…'
-                  : cameraReady
-                    ? 'Turn off camera'
-                    : 'Enable camera'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void startSession()}
-                disabled={(!cameraReady && !isPaired) || busy}
-                className="flex flex-1 cursor-pointer items-center justify-between rounded-[5px] border-0 bg-accent px-[11px] py-[12px] font-sans text-[12px] font-semibold text-white transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 md:px-[15px]"
-              >
-                <span>
-                  {busy
-                    ? 'Capturing…'
-                    : isPaired
-                      ? 'Start duo session'
-                      : 'Start photo session'}
-                </span>
-                <span>↗</span>
-              </button>
-            </div>
-
-            <p className="mt-[10px] mb-0 text-[10px] leading-[1.5] text-muted">{status}</p>
-          </div>
-        </div>
-
-        {/* Result Side */}
-        <aside className="flex min-h-[460px] flex-col rounded-[13px] border border-line bg-surface p-[13px] shadow-[0_2px_12px_rgba(39,35,31,0.03)] lg:min-h-0 md:p-[17px]">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="m-0 mb-[4px] font-mono text-[10px] tracking-[1.3px] text-accent">
-                YOUR KEEPSAKE
-              </p>
-              <h2 className="m-0 font-serif text-[25px] font-semibold text-ink">
-                Photo strip
-              </h2>
-            </div>
-            <span className="rounded-[3px] border border-line px-[8px] py-[6px] font-mono text-[9px] tracking-[1.3px] text-muted">
-              0{layoutCount} {layoutCount === 1 ? 'FRAME' : 'FRAMES'}
-            </span>
-          </div>
-
-          {/* Layout, Design & Sticker Pickers */}
-          <div className="mt-[12px] flex flex-col gap-[8px] border-b border-line pb-[11px]">
-            <div className="flex flex-wrap items-center gap-[5px]">
-              <span className="mr-1 font-mono text-[9px] tracking-[1.2px] text-muted">
-                COUNT
-              </span>
-              {LAYOUTS.map((layout) => {
-                const selected = layoutCount === layout.count;
-                return (
-                  <button
-                    key={layout.count}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleSelectLayout(layout.count)}
-                    className={`cursor-pointer rounded-[4px] border px-[8px] py-[4px] font-mono text-[10px] font-medium transition-colors disabled:opacity-45 ${
-                      selected
-                        ? 'border-accent bg-accent text-white'
-                        : 'border-line bg-paper text-ink hover:border-accent/60'
-                    }`}
-                  >
-                    {layout.count}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-[6px]">
-              <span className="mr-0.5 font-mono text-[9px] tracking-[1.2px] text-muted">
-                DESIGN
-              </span>
-              {DESIGNS.map((design) => {
-                const selected = designId === design.id;
-                return (
-                  <button
-                    key={design.id}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleSelectDesign(design.id)}
-                    title={design.label}
-                    aria-label={design.label}
-                    className={`h-[19px] w-[19px] cursor-pointer rounded-full border transition-transform hover:scale-110 disabled:opacity-45 ${
-                      DESIGN_SWATCH_BG[design.id]
-                    } ${selected ? 'ring-2 ring-ink ring-offset-2 ring-offset-surface' : ''}`}
-                  />
-                );
-              })}
-              <span className="ml-auto font-sans text-[11px] text-muted">
-                {DESIGN_MAP[designId].label}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-[5px]">
-              <span className="mr-0.5 font-mono text-[9px] tracking-[1.2px] text-muted">
-                STAMP
-              </span>
-              {STICKERS.map((sticker) => {
-                const selected = stickerId === sticker.id;
-                return (
-                  <button
-                    key={sticker.id}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleSelectSticker(sticker.id)}
-                    title={sticker.label}
-                    className={`cursor-pointer rounded-[4px] border px-[7px] py-[3px] font-sans text-[10px] transition-colors disabled:opacity-45 ${
-                      selected
-                        ? 'border-ink bg-ink text-white'
-                        : 'border-line bg-paper text-ink hover:border-accent/60'
-                    }`}
-                  >
-                    {sticker.id === 'none' ? 'None' : sticker.glyph}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Strip Preview Mat */}
-          <div className="my-[12px] flex min-h-[260px] flex-1 items-center justify-center overflow-hidden rounded-[7px] bg-mat p-[16px]">
-            <PhotoStripPreview
-              slots={displaySlots}
-              filledCount={filledCount}
-              layoutCount={layoutCount}
-              designId={designId}
-              stickerId={stickerId}
-              caption={caption}
-              showDate={showDate}
-              isPaired={isPaired}
-              pairStyle={pairStyle}
-              myLabel="You"
-              partnerLabel={partnerName}
-            />
-          </div>
-
-          {/* Caption + Date Controls */}
-          <div className="mb-[10px] flex items-center gap-[8px]">
-            <input
-              type="text"
-              value={caption}
-              onChange={(e) => handleCaptionChange(e.target.value)}
-              maxLength={40}
-              placeholder="Strip caption…"
-              aria-label="Photo strip caption"
-              className="min-w-0 flex-1 rounded-[5px] border border-line bg-paper px-[9px] py-[6px] font-mono text-[10px] tracking-[0.8px] text-ink uppercase outline-none focus:border-accent"
-            />
-            <label className="flex shrink-0 cursor-pointer items-center gap-[5px] font-sans text-[11px] text-muted select-none">
-              <input
-                type="checkbox"
-                checked={showDate}
-                onChange={(e) => handleToggleDate(e.target.checked)}
-                className="accent-accent"
+            <div className="relative grid aspect-[4/3] place-items-center overflow-hidden rounded-[7px] bg-booth-dark">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                style={previewVideoFilterStyle}
+                className={`h-full w-full ${
+                  cropMode === 'crop'
+                    ? 'object-cover object-[50%_26%]'
+                    : 'object-contain'
+                } ${activeFilter.className} ${cameraReady ? 'block' : 'hidden'} ${
+                  mirror ? '-scale-x-100' : ''
+                }`}
               />
-              Date
-            </label>
+              <canvas ref={captureCanvasRef} className="hidden" />
+              <canvas ref={syncCanvasRef} className="hidden" />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                onChange={handleUploadChange}
+                className="hidden"
+                aria-label="Upload photos for strip"
+              />
+
+              {!cameraReady && (
+                <div className="flex flex-col items-center justify-center gap-[7px] px-6 text-center text-[#e8ded2]">
+                  <div className="text-[45px] leading-none text-accent">◎</div>
+                  <strong className="text-[14px] font-semibold">Your camera goes here</strong>
+                  <span className="text-[11px] text-[#b9afa4]">Allow camera access to begin</span>
+                  {!isPaired && (
+                    <button
+                      type="button"
+                      onClick={() => !busy && fileInputRef.current?.click()}
+                      disabled={busy}
+                      className="mt-2 cursor-pointer border-0 bg-transparent font-mono text-[10px] tracking-[0.8px] text-[#e8ded2]/80 underline decoration-[#e8ded2]/40 underline-offset-4 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      or upload {layoutCount} {layoutCount === 1 ? 'photo' : 'photos'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {flashTick > 0 && (
+                <div
+                  key={flashTick}
+                  aria-hidden="true"
+                  className="animate-shutter-flash pointer-events-none absolute inset-0 bg-white"
+                />
+              )}
+
+              <div
+                aria-live="polite"
+                className="pointer-events-none absolute inset-0 flex items-center justify-center"
+              >
+                {countdownText && (
+                  <span
+                    key={countdownTick}
+                    className="animate-countdown-pop text-[90px] font-bold text-white [text-shadow:0_3px_20px_rgba(0,0,0,0.55)]"
+                  >
+                    {countdownText}
+                  </span>
+                )}
+              </div>
+
+              <div className="pointer-events-none absolute top-[12px] left-[12px] h-[17px] w-[17px] border-t border-l border-white/55" />
+              <div className="pointer-events-none absolute top-[12px] right-[12px] h-[17px] w-[17px] border-t border-r border-white/55" />
+              <div className="pointer-events-none absolute bottom-[12px] left-[12px] h-[17px] w-[17px] border-b border-l border-white/55" />
+              <div className="pointer-events-none absolute right-[12px] bottom-[12px] h-[17px] w-[17px] border-r border-b border-white/55" />
+            </div>
+
+            {/* Lighting / Brightness helper bar */}
+            <div className="mt-[11px] flex flex-wrap items-center gap-2 rounded-[6px] border border-line bg-paper/70 px-2.5 py-2">
+              <button
+                type="button"
+                onClick={handleCycleLight}
+                className={`flex shrink-0 cursor-pointer items-center gap-1 rounded-[4px] border px-2 py-1 font-mono text-[9px] font-medium tracking-[0.8px] transition-colors ${
+                  lightMode !== 'off'
+                    ? 'border-accent bg-accent text-white'
+                    : 'border-line bg-surface text-ink hover:border-accent'
+                }`}
+              >
+                <Sun size={11} />
+                LIGHT: {LIGHT_LABELS[lightMode].toUpperCase()}
+              </button>
+
+              <label className="flex min-w-[140px] flex-1 items-center gap-2 font-mono text-[9px] tracking-[0.8px] text-muted">
+                <span>BRIGHT</span>
+                <input
+                  type="range"
+                  min={-20}
+                  max={45}
+                  step={5}
+                  value={brightnessBoost}
+                  onChange={(e) => setBrightnessBoost(Number(e.target.value))}
+                  aria-label="Camera brightness boost"
+                  className="h-1.5 flex-1 cursor-pointer accent-accent"
+                />
+                <span className="w-[34px] text-right text-ink">
+                  {brightnessBoost > 0 ? `+${brightnessBoost}%` : `${brightnessBoost}%`}
+                </span>
+              </label>
+            </div>
+
+            {/* Filters, Timer, Sound, Mirror */}
+            <div className="pt-[12px]">
+              <div className="mb-[8px] flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-[10px] tracking-[1.3px] text-muted">
+                  LOOK · {activeFilter.label.toUpperCase()}
+                </span>
+
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center rounded-[4px] border border-line bg-paper p-0.5">
+                    {TIMER_OPTIONS.map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setTimerSeconds(sec)}
+                        className={`cursor-pointer rounded-[3px] border-0 px-1.5 py-0.5 font-mono text-[9px] font-medium transition-colors ${
+                          timerSeconds === sec
+                            ? 'bg-ink text-white'
+                            : 'bg-transparent text-muted hover:text-ink'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setSoundEnabled((prev) => !prev)}
+                    aria-label={soundEnabled ? 'Mute booth sounds' : 'Enable booth sounds'}
+                    title={soundEnabled ? 'Sound on' : 'Sound muted'}
+                    className="flex cursor-pointer items-center border-0 bg-transparent p-0 text-muted hover:text-ink"
+                  >
+                    {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                  </button>
+
+                  <label className="flex cursor-pointer items-center gap-[5px] font-sans text-[12px] text-muted select-none">
+                    <input
+                      id="mirror"
+                      type="checkbox"
+                      checked={mirror}
+                      onChange={(e) => setMirror(e.target.checked)}
+                      className="accent-accent"
+                    />
+                    Mirror
+                  </label>
+                </div>
+              </div>
+
+              <div className="soft-scroll mb-[13px] flex gap-[6px] overflow-x-auto pb-1.5">
+                {FILTERS.map((opt) => {
+                  const selected = filter === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setFilter(opt.value)}
+                      className={`flex shrink-0 cursor-pointer items-center gap-[6px] rounded-[5px] border px-[9px] py-[6px] font-sans text-[11px] font-medium transition-colors ${
+                        selected
+                          ? 'border-ink bg-ink text-white'
+                          : 'border-line bg-paper text-ink hover:border-accent/60'
+                      }`}
+                    >
+                      <span
+                        className={`h-[10px] w-[10px] rounded-full border border-black/15 ${FILTER_SWATCH_BG[opt.value]}`}
+                      />
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex gap-[9px]">
+                <button
+                  type="button"
+                  onClick={handleCameraButtonClick}
+                  disabled={busy || cameraLoading}
+                  className="cursor-pointer rounded-[5px] border-0 bg-mat px-[11px] py-[12px] font-sans text-[12px] font-semibold text-ink transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-mat-hover disabled:cursor-not-allowed disabled:opacity-40 md:px-[15px]"
+                >
+                  {cameraLoading
+                    ? 'Starting…'
+                    : cameraReady
+                      ? 'Turn off camera'
+                      : 'Enable camera'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void startSession()}
+                  disabled={(!cameraReady && !isPaired) || busy}
+                  className="flex flex-1 cursor-pointer items-center justify-between rounded-[5px] border-0 bg-accent px-[11px] py-[12px] font-sans text-[12px] font-semibold text-white transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 md:px-[15px]"
+                >
+                  <span>
+                    {busy
+                      ? 'Capturing…'
+                      : isPaired
+                        ? 'Start duo session'
+                        : 'Start photo session'}
+                  </span>
+                  <span>↗</span>
+                </button>
+              </div>
+
+              <p className="mt-[10px] mb-0 text-[10px] leading-[1.5] text-muted">{status}</p>
+            </div>
           </div>
 
-          <div className="flex gap-[9px]">
-            <button
-              type="button"
-              onClick={handleRetake}
-              disabled={filledCount === 0 || busy}
-              className="cursor-pointer rounded-[5px] border-0 bg-mat px-[14px] py-[12px] font-sans text-[12px] font-semibold whitespace-nowrap text-ink transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-mat-hover disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              ↺ Retake
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleDownload()}
-              disabled={filledCount === 0 || busy || downloading}
-              className="flex flex-1 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-accent px-[14px] py-[12px] font-sans text-[12px] font-semibold whitespace-nowrap text-white transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {downloading ? 'Preparing…' : 'Download strip ↓'}
-            </button>
-          </div>
+          {/* Result Side */}
+          <aside className="flex min-h-[460px] flex-col rounded-[13px] border border-line bg-surface p-[13px] shadow-[0_2px_12px_rgba(39,35,31,0.03)] lg:min-h-0 md:p-[17px]">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="m-0 mb-[4px] font-mono text-[10px] tracking-[1.3px] text-accent">
+                  YOUR KEEPSAKE
+                </p>
+                <h2 className="m-0 font-serif text-[25px] font-semibold text-ink">
+                  Photo strip
+                </h2>
+              </div>
+              <span className="rounded-[3px] border border-line px-[8px] py-[6px] font-mono text-[9px] tracking-[1.3px] text-muted">
+                0{layoutCount} {layoutCount === 1 ? 'FRAME' : 'FRAMES'}
+              </span>
+            </div>
 
-          <p className="mt-[9px] mb-0 text-center text-[10px] leading-[1.5] text-muted">
-            A little imperfect. A lot memorable.
-          </p>
-        </aside>
-      </section>
+            {/* Layout, Design, Framing, Corners & Sticker Pickers */}
+            <div className="mt-[12px] flex flex-col gap-[8px] border-b border-line pb-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-[4px]">
+                  <span className="mr-0.5 font-mono text-[9px] tracking-[1.2px] text-muted">
+                    COUNT
+                  </span>
+                  {LAYOUTS.map((layout) => {
+                    const selected = layoutCount === layout.count;
+                    return (
+                      <button
+                        key={layout.count}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleSelectLayout(layout.count)}
+                        className={`cursor-pointer rounded-[4px] border px-[7px] py-[3px] font-mono text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                          selected
+                            ? 'border-accent bg-accent text-white'
+                            : 'border-line bg-paper text-ink hover:border-accent/60'
+                        }`}
+                      >
+                        {layout.count}
+                      </button>
+                    );
+                  })}
+                </div>
 
-      {/* Live Paired Booth Chatroom */}
-      {isPaired && chatOpen && (
-        <ChatRoom
-          partnerName={partnerName}
-          messages={chatMessages}
-          partnerTyping={partnerTyping}
-          onSendMessage={handleSendChat}
-          onTypingChange={handleTypingChange}
-          onClose={() => setChatOpen(false)}
-        />
-      )}
+                {/* No crop / Smart face-safe crop */}
+                <div className="flex items-center rounded-[4px] border border-line bg-paper p-0.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleSelectCropMode('contain')}
+                    title="Keep full uncropped shot"
+                    className={`flex cursor-pointer items-center gap-1 rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
+                      cropMode === 'contain'
+                        ? 'bg-ink text-white'
+                        : 'bg-transparent text-muted hover:text-ink'
+                    }`}
+                  >
+                    <Maximize2 size={9} />
+                    Full
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleSelectCropMode('crop')}
+                    title="Face-safe smart crop"
+                    className={`flex cursor-pointer items-center gap-1 rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
+                      cropMode === 'crop'
+                        ? 'bg-ink text-white'
+                        : 'bg-transparent text-muted hover:text-ink'
+                    }`}
+                  >
+                    <Crop size={9} />
+                    Crop
+                  </button>
+                </div>
+              </div>
 
-      <footer className="mt-[22px] flex justify-between border-t border-line pt-[14px] font-mono text-[8px] tracking-[1.3px] text-muted md:text-[9px]">
-        <span>MIKSPHOTOBOOTH · MADE FOR YOUR MOMENTS</span>
-        <span>✳ &nbsp; SMILE, YOU&apos;RE HERE</span>
-      </footer>
+              <div className="flex flex-wrap items-center gap-[6px]">
+                <span className="mr-0.5 font-mono text-[9px] tracking-[1.2px] text-muted">
+                  DESIGN
+                </span>
+                {DESIGNS.map((design) => {
+                  const selected = designId === design.id;
+                  return (
+                    <button
+                      key={design.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSelectDesign(design.id)}
+                      title={design.label}
+                      aria-label={design.label}
+                      className={`h-[19px] w-[19px] cursor-pointer rounded-full border transition-transform hover:scale-110 disabled:opacity-45 ${
+                        DESIGN_SWATCH_BG[design.id]
+                      } ${selected ? 'ring-2 ring-ink ring-offset-2 ring-offset-surface' : ''}`}
+                    />
+                  );
+                })}
+              </div>
 
-      {authModalMode && (
-        <AuthModal
-          initialMode={authModalMode}
-          onClose={() => setAuthModalMode(null)}
-          onSuccess={handleAuthSuccess}
-        />
-      )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-[4px]">
+                  <span className="mr-0.5 font-mono text-[9px] tracking-[1.2px] text-muted">
+                    STAMP
+                  </span>
+                  {STICKERS.map((sticker) => {
+                    const selected = stickerId === sticker.id;
+                    return (
+                      <button
+                        key={sticker.id}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleSelectSticker(sticker.id)}
+                        title={sticker.label}
+                        className={`cursor-pointer rounded-[4px] border px-[6px] py-[2px] font-sans text-[10px] transition-colors disabled:opacity-45 ${
+                          selected
+                            ? 'border-ink bg-ink text-white'
+                            : 'border-line bg-paper text-ink hover:border-accent/60'
+                        }`}
+                      >
+                        {sticker.id === 'none' ? 'None' : sticker.glyph}
+                      </button>
+                    );
+                  })}
+                </div>
 
-      {galleryOpen && (
-        <GalleryDrawer
-          items={galleryItems}
-          ownerName={displayOwnerName}
-          onClose={() => setGalleryOpen(false)}
-          onDelete={handleDeleteGalleryItem}
-          onDownload={handleDownloadGalleryItem}
-        />
-      )}
-    </main>
+                {/* Sharp / Rounded corners */}
+                <div className="flex items-center rounded-[4px] border border-line bg-paper p-0.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleSelectCornerStyle('sharp')}
+                    className={`cursor-pointer rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
+                      cornerStyle === 'sharp'
+                        ? 'bg-ink text-white'
+                        : 'bg-transparent text-muted hover:text-ink'
+                    }`}
+                  >
+                    Sharp
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleSelectCornerStyle('rounded')}
+                    className={`cursor-pointer rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
+                      cornerStyle === 'rounded'
+                        ? 'bg-ink text-white'
+                        : 'bg-transparent text-muted hover:text-ink'
+                    }`}
+                  >
+                    Round
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between font-sans text-[10px] text-muted">
+                <span>{DESIGN_MAP[designId].label}</span>
+                <span>
+                  {cropMode === 'crop'
+                    ? 'Face-safe smart crop'
+                    : 'Full uncropped photo'}
+                </span>
+              </div>
+            </div>
+
+            {/* Strip Preview Mat */}
+            <div className="my-[12px] flex min-h-[255px] flex-1 items-center justify-center overflow-hidden rounded-[7px] bg-mat p-[16px]">
+              <PhotoStripPreview
+                slots={displaySlots}
+                filledCount={filledCount}
+                layoutCount={layoutCount}
+                designId={designId}
+                stickerId={stickerId}
+                cropMode={cropMode}
+                cornerStyle={cornerStyle}
+                caption={caption}
+                showDate={showDate}
+                isPaired={isPaired}
+                pairStyle={pairStyle}
+                myLabel="You"
+                partnerLabel={partnerName}
+                canRetakeSingle={!isPaired && cameraReady && !busy}
+                retakingSlot={retakingSlot}
+                onRetakeSlot={(idx) => void handleRetakeSingleSlot(idx)}
+              />
+            </div>
+
+            {/* Caption + Date Controls */}
+            <div className="mb-[10px] flex items-center gap-[8px]">
+              <input
+                type="text"
+                value={caption}
+                onChange={(e) => handleCaptionChange(e.target.value)}
+                maxLength={40}
+                placeholder="Strip caption…"
+                aria-label="Photo strip caption"
+                className="min-w-0 flex-1 rounded-[5px] border border-line bg-paper px-[9px] py-[6px] font-mono text-[10px] tracking-[0.8px] text-ink uppercase outline-none focus:border-accent"
+              />
+              <label className="flex shrink-0 cursor-pointer items-center gap-[5px] font-sans text-[11px] text-muted select-none">
+                <input
+                  type="checkbox"
+                  checked={showDate}
+                  onChange={(e) => handleToggleDate(e.target.checked)}
+                  className="accent-accent"
+                />
+                Date
+              </label>
+            </div>
+
+            <div className="flex gap-[8px]">
+              <button
+                type="button"
+                onClick={handleRetake}
+                disabled={filledCount === 0 || busy}
+                className="cursor-pointer rounded-[5px] border-0 bg-mat px-[12px] py-[12px] font-sans text-[12px] font-semibold whitespace-nowrap text-ink transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-mat-hover disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                ↺ Retake
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyStrip()}
+                disabled={filledCount === 0 || busy || downloading}
+                title="Copy strip image to clipboard"
+                aria-label="Copy strip image"
+                className="flex cursor-pointer items-center justify-center rounded-[5px] border border-line bg-paper px-[11px] py-[12px] text-ink transition-colors hover:border-accent disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {copiedImage ? <Check size={14} className="text-live" /> : <Copy size={14} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownload()}
+                disabled={filledCount === 0 || busy || downloading}
+                className="flex flex-1 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-accent px-[12px] py-[12px] font-sans text-[12px] font-semibold whitespace-nowrap text-white transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {downloading ? 'Preparing…' : 'Download strip ↓'}
+              </button>
+            </div>
+
+            <p className="mt-[9px] mb-0 text-center text-[10px] leading-[1.5] text-muted">
+              {!isPaired && filledCount > 0 && cameraReady
+                ? 'Tip: hover any photo to retake just that frame.'
+                : 'A little imperfect. A lot memorable.'}
+            </p>
+          </aside>
+        </section>
+
+        {/* Live Paired Booth Chatroom */}
+        {isPaired && chatOpen && (
+          <ChatRoom
+            partnerName={partnerName}
+            messages={chatMessages}
+            partnerTyping={partnerTyping}
+            onSendMessage={handleSendChat}
+            onTypingChange={handleTypingChange}
+            onClose={() => setChatOpen(false)}
+          />
+        )}
+
+        <footer className="mt-[22px] flex justify-between border-t border-line pt-[14px] font-mono text-[8px] tracking-[1.3px] text-muted md:text-[9px]">
+          <span>MIKSPHOTOBOOTH · MADE FOR YOUR MOMENTS</span>
+          <span>✳ &nbsp; SMILE, YOU&apos;RE HERE</span>
+        </footer>
+
+        {authModalMode && (
+          <AuthModal
+            initialMode={authModalMode}
+            onClose={() => setAuthModalMode(null)}
+            onSuccess={handleAuthSuccess}
+          />
+        )}
+
+        {galleryOpen && (
+          <GalleryDrawer
+            items={galleryItems}
+            ownerName={displayOwnerName}
+            onClose={() => setGalleryOpen(false)}
+            onDelete={handleDeleteGalleryItem}
+            onDownload={handleDownloadGalleryItem}
+          />
+        )}
+      </main>
+    </>
   );
 }

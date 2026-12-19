@@ -9,18 +9,29 @@ export type DesignId =
   | 'sky'
   | 'vintage'
   | 'blur'
-  | 'mist';
+  | 'mist'
+  | 'checkered'
+  | 'midnight'
+  | 'matcha'
+  | 'strawberry'
+  | 'newsprint'
+  | 'instant';
 
 export type StickerId = 'none' | 'sparkles' | 'hearts' | 'stars' | 'film' | 'ribbon';
 export type TimerSeconds = 3 | 5 | 10;
 export type PairStyle = 'duo' | 'alternate';
 export type MemberRole = 'host' | 'guest';
+export type CropMode = 'contain' | 'crop';
+export type CornerStyle = 'sharp' | 'rounded';
+export type LightMode = 'off' | 'warm' | 'cool' | 'pink';
 
 export interface BoothConfig {
   layoutCount: LayoutCount;
   designId: DesignId;
   pairStyle: PairStyle;
   stickerId: StickerId;
+  cropMode: CropMode;
+  cornerStyle: CornerStyle;
   caption: string;
   showDate: boolean;
 }
