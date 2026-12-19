@@ -1,4 +1,4 @@
-import type { DesignId, LayoutCount, PairStyle } from './pairService';
+import type { DesignId, LayoutCount, PairStyle } from './types';
 
 export type FilterKey =
   | 'normal'

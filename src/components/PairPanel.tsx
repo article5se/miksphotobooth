@@ -1,138 +1,108 @@
-import { type FormEvent, useState } from 'react';
-import type { User } from 'firebase/auth';
-import { LogOut, Search, UserPlus, Users, X, Check } from 'lucide-react';
-import type { PairSession, PairStyle } from '../lib/pairService';
+import { type FormEvent, useEffect, useState } from 'react';
+import { Check, Copy, Link2, Users, X } from 'lucide-react';
+import { buildInviteUrl, normalizeRoomCode } from '../lib/roomConnection';
+import type { PairStyle, RoomState } from '../lib/types';
 
 interface PairPanelProps {
-  authReady: boolean;
-  user: User | null;
-  authBusy: boolean;
-  authError: string;
-  onSignIn: () => void;
-  onSignOut: () => void;
-  incomingInvites: PairSession[];
-  outgoingInvites: PairSession[];
-  activeSession: PairSession | null;
+  roomState: RoomState;
+  roomCode: string;
+  initialJoinCode: string;
+  myName: string;
+  onChangeMyName: (name: string) => void;
+  partnerName: string;
+  partnerCameraReady: boolean;
   pairStyle: PairStyle;
   onChangePairStyle: (style: PairStyle) => void;
-  onInviteByEmail: (email: string) => Promise<{ ok: boolean; message: string }>;
-  onAcceptInvite: (sessionId: string) => void;
-  onEndSession: (sessionId: string) => void;
+  onCreateRoom: () => void;
+  onJoinRoom: (code: string) => void;
+  onLeaveRoom: () => void;
+  roomError: string;
   busy: boolean;
 }
 
-function Avatar({ name, src }: { name: string; src?: string }) {
-  const initial = (name.trim()[0] || '?').toUpperCase();
-  if (src) {
-    return (
-      <img
-        src={src}
-        alt={name}
-        referrerPolicy="no-referrer"
-        className="h-7 w-7 rounded-full border border-line object-cover"
-      />
-    );
+function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard
+      .writeText(text)
+      .then(() => true)
+      .catch(() => false);
   }
-  return (
-    <span className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-mat font-mono text-[11px] font-medium text-ink">
-      {initial}
-    </span>
-  );
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', 'true');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return Promise.resolve(ok);
+  } catch {
+    return Promise.resolve(false);
+  }
 }
 
 export function PairPanel({
-  authReady,
-  user,
-  authBusy,
-  authError,
-  onSignIn,
-  onSignOut,
-  incomingInvites,
-  outgoingInvites,
-  activeSession,
+  roomState,
+  roomCode,
+  initialJoinCode,
+  myName,
+  onChangeMyName,
+  partnerName,
+  partnerCameraReady,
   pairStyle,
   onChangePairStyle,
-  onInviteByEmail,
-  onAcceptInvite,
-  onEndSession,
+  onCreateRoom,
+  onJoinRoom,
+  onLeaveRoom,
+  roomError,
   busy,
 }: PairPanelProps) {
-  const [emailInput, setEmailInput] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [joinInput, setJoinInput] = useState(initialJoinCode);
+  const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
 
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    const cleaned = emailInput.trim();
-    if (!cleaned || searching) return;
-    setSearching(true);
-    setFeedback(null);
-    const result = await onInviteByEmail(cleaned);
-    setFeedback({ ok: result.ok, text: result.message });
-    if (result.ok) {
-      setEmailInput('');
+  useEffect(() => {
+    if (initialJoinCode) {
+      setJoinInput(initialJoinCode);
     }
-    setSearching(false);
+  }, [initialJoinCode]);
+
+  const handleCopy = async (type: 'code' | 'link') => {
+    const value = type === 'code' ? roomCode : buildInviteUrl(roomCode);
+    const ok = await copyText(value);
+    if (ok) {
+      setCopiedType(type);
+      window.setTimeout(() => setCopiedType(null), 1800);
+    }
   };
 
-  if (!authReady) {
-    return null;
-  }
+  const handleJoinSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const normalized = normalizeRoomCode(joinInput);
+    if (normalized.length === 6) {
+      onJoinRoom(normalized);
+    }
+  };
 
-  // Signed-out state
-  if (!user) {
-    return (
-      <section className="mb-[18px] flex flex-col items-start justify-between gap-3 rounded-[13px] border border-line bg-surface px-[15px] py-[13px] sm:flex-row sm:items-center md:px-[18px]">
-        <div className="flex items-center gap-3">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] bg-mat text-accent">
-            <Users size={16} />
-          </span>
-          <div>
-            <p className="m-0 font-mono text-[9px] tracking-[1.3px] text-accent">
-              DUO BOOTH · ANY DISTANCE
-            </p>
-            <p className="m-0 mt-0.5 text-[12px] text-muted">
-              Sign in with Gmail to search a friend&apos;s email and snap a strip together.
-            </p>
-            {authError && (
-              <p className="m-0 mt-1 text-[11px] text-[#b4482a]">{authError}</p>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onSignIn}
-          disabled={authBusy}
-          className="shrink-0 cursor-pointer rounded-[5px] border border-line bg-paper px-4 py-2.5 font-sans text-[12px] font-semibold text-ink transition-colors hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {authBusy ? 'Signing in…' : 'Sign in with Gmail'}
-        </button>
-      </section>
-    );
-  }
-
-  // Active paired session state
-  if (activeSession) {
-    const isHost = activeSession.hostUid === user.uid;
-    const partnerName = isHost ? activeSession.guestName : activeSession.hostName;
-    const partnerAvatar = isHost ? activeSession.guestAvatar : activeSession.hostAvatar;
-    const myName = isHost ? activeSession.hostName : activeSession.guestName;
-    const myAvatar = isHost ? activeSession.hostAvatar : activeSession.guestAvatar;
-
+  // Connected duo room
+  if (roomState === 'connected') {
     return (
       <section className="mb-[18px] flex flex-col justify-between gap-3 rounded-[13px] border border-accent/35 bg-surface px-[15px] py-[12px] md:flex-row md:items-center md:px-[18px]">
         <div className="flex items-center gap-3">
-          <div className="flex -space-x-2">
-            <Avatar name={myName} src={myAvatar} />
-            <Avatar name={partnerName} src={partnerAvatar} />
-          </div>
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-mat font-mono text-[11px] font-semibold text-accent">
+            ✳
+          </span>
           <div>
-            <div className="flex items-center gap-1.5 font-mono text-[9px] tracking-[1.2px] text-accent">
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[9px] tracking-[1.2px] text-accent">
               <span className="inline-block h-[6px] w-[6px] rounded-full bg-live" />
-              PAIRED DUO SESSION
+              <span>PAIRED · ROOM {roomCode}</span>
+              <span className="text-muted">
+                · {partnerCameraReady ? 'Partner cam ready' : 'Partner cam off'}
+              </span>
             </div>
             <p className="m-0 mt-0.5 text-[12px] font-medium text-ink">
-              You &amp; <span className="font-semibold">{partnerName}</span>
+              You &amp; <strong className="font-semibold">{partnerName}</strong>
             </p>
           </div>
         </div>
@@ -168,144 +138,150 @@ export function PairPanel({
           <button
             type="button"
             disabled={busy}
-            onClick={() => onEndSession(activeSession.id)}
+            onClick={onLeaveRoom}
             className="cursor-pointer rounded-[5px] border border-line bg-mat px-3 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:bg-mat-hover disabled:opacity-50"
           >
-            Leave pair
-          </button>
-
-          <button
-            type="button"
-            onClick={onSignOut}
-            disabled={busy}
-            title="Sign out"
-            className="flex cursor-pointer items-center gap-1 border-0 bg-transparent px-1.5 py-1 font-sans text-[11px] text-muted hover:text-ink disabled:opacity-50"
-          >
-            <LogOut size={13} />
+            Leave room
           </button>
         </div>
       </section>
     );
   }
 
-  // Signed in, idle (search friend by Gmail & manage invites)
+  // Waiting for friend to join
+  if (roomState === 'waiting' || roomState === 'creating' || roomState === 'joining') {
+    const isWaiting = roomState === 'waiting';
+    return (
+      <section className="mb-[18px] rounded-[13px] border border-accent/35 bg-surface px-[15px] py-[13px] md:px-[18px]">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-3">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] bg-mat text-accent">
+              <Users size={16} />
+            </span>
+            <div>
+              <p className="m-0 font-mono text-[9px] tracking-[1.3px] text-accent">
+                {roomState === 'creating'
+                  ? 'CREATING ROOM…'
+                  : roomState === 'joining'
+                    ? `JOINING ROOM ${roomCode}…`
+                    : 'WAITING FOR FRIEND'}
+              </p>
+              {isWaiting ? (
+                <p className="m-0 mt-0.5 text-[12px] text-muted">
+                  Share code{' '}
+                  <strong className="rounded bg-paper px-1.5 py-0.5 font-mono text-[13px] tracking-[2px] text-ink">
+                    {roomCode}
+                  </strong>{' '}
+                  or send the invite link.
+                </p>
+              ) : (
+                <p className="m-0 mt-0.5 text-[12px] text-muted">
+                  Connecting directly browser-to-browser…
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isWaiting && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('code')}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-line bg-paper px-3 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
+                >
+                  {copiedType === 'code' ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedType === 'code' ? 'Copied' : 'Copy code'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('link')}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-[5px] border-0 bg-accent px-3 py-1.5 font-sans text-[11px] font-semibold text-white transition-colors hover:bg-accent-hover"
+                >
+                  {copiedType === 'link' ? <Check size={12} /> : <Link2 size={12} />}
+                  {copiedType === 'link' ? 'Link copied' : 'Copy invite link'}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onLeaveRoom}
+              className="flex cursor-pointer items-center gap-1 rounded-[5px] border-0 bg-mat px-2.5 py-1.5 font-sans text-[11px] font-semibold text-ink hover:bg-mat-hover"
+            >
+              <X size={12} />
+              Cancel
+            </button>
+          </div>
+        </div>
+        {roomError && <p className="m-0 mt-2 text-[11px] text-[#b4482a]">{roomError}</p>}
+      </section>
+    );
+  }
+
+  // Idle state: Create room or Join with code/link (zero login!)
   return (
     <section className="mb-[18px] rounded-[13px] border border-line bg-surface px-[15px] py-[13px] md:px-[18px]">
-      <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
-        <div className="flex items-center gap-2.5">
-          <Avatar name={user.displayName || user.email || 'You'} src={user.photoURL || ''} />
-          <div className="min-w-0">
-            <p className="m-0 truncate text-[12px] font-semibold text-ink">
-              {user.displayName || 'Signed in'}
+      <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] bg-mat text-accent">
+            <Users size={16} />
+          </span>
+          <div>
+            <p className="m-0 font-mono text-[9px] tracking-[1.3px] text-accent">
+              DUO BOOTH · NO LOGIN NEEDED
             </p>
-            <p className="m-0 truncate font-mono text-[10px] text-muted">{user.email}</p>
+            <p className="m-0 mt-0.5 text-[12px] text-muted">
+              Create a room code or paste your friend&apos;s code to snap together from anywhere.
+            </p>
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={myName}
+            onChange={(e) => onChangeMyName(e.target.value.slice(0, 32))}
+            placeholder="Your name"
+            aria-label="Your display name"
+            className="w-[116px] rounded-[5px] border border-line bg-paper px-2.5 py-2 font-sans text-[12px] text-ink outline-none placeholder:text-muted/75 focus:border-accent"
+          />
+
           <button
             type="button"
-            onClick={onSignOut}
-            className="ml-2 flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-sans text-[11px] text-muted hover:text-ink"
+            onClick={onCreateRoom}
+            className="shrink-0 cursor-pointer rounded-[5px] border-0 bg-ink px-3.5 py-2 font-sans text-[12px] font-semibold text-white transition-colors hover:bg-accent"
           >
-            <LogOut size={12} />
-            Sign out
+            Create room
           </button>
-        </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="flex w-full gap-2 md:w-auto">
-          <div className="relative flex-1 md:w-[270px]">
-            <Search
-              size={13}
-              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted"
-            />
+          <form onSubmit={handleJoinSubmit} className="flex items-center gap-1.5">
             <input
-              type="email"
-              value={emailInput}
-              onChange={(e) => {
-                setEmailInput(e.target.value);
-                if (feedback) setFeedback(null);
-              }}
-              placeholder="Search friend's Gmail…"
-              aria-label="Friend's Gmail address"
-              className="w-full rounded-[5px] border border-line bg-paper py-2 pr-3 pl-8 font-sans text-[12px] text-ink outline-none placeholder:text-muted/75 focus:border-accent"
+              type="text"
+              value={joinInput}
+              onChange={(e) => setJoinInput(normalizeRoomCode(e.target.value))}
+              placeholder="CODE"
+              aria-label="6-character room code"
+              maxLength={6}
+              className="w-[86px] rounded-[5px] border border-line bg-paper px-2.5 py-2 text-center font-mono text-[12px] tracking-[1.5px] text-ink uppercase outline-none placeholder:text-muted/60 focus:border-accent"
             />
-          </div>
-          <button
-            type="submit"
-            disabled={searching || !emailInput.trim()}
-            className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[5px] border-0 bg-ink px-3.5 py-2 font-sans text-[12px] font-semibold text-white transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <UserPlus size={13} />
-            {searching ? 'Finding…' : 'Pair'}
-          </button>
-        </form>
+            <button
+              type="submit"
+              disabled={joinInput.length !== 6}
+              className="shrink-0 cursor-pointer rounded-[5px] border border-line bg-mat px-3 py-2 font-sans text-[12px] font-semibold text-ink transition-colors hover:bg-mat-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Join
+            </button>
+          </form>
+        </div>
       </div>
 
-      {feedback && (
-        <p
-          className={`m-0 mt-2 text-[11px] ${
-            feedback.ok ? 'text-[#55744a]' : 'text-[#b4482a]'
-          }`}
-        >
-          {feedback.text}
+      {initialJoinCode && (
+        <p className="m-0 mt-2 text-[11px] text-[#55744a]">
+          Invite code <strong className="font-mono tracking-[1px]">{initialJoinCode}</strong> is
+          ready — click <strong>Join</strong> to connect with your friend.
         </p>
       )}
-
-      {(incomingInvites.length > 0 || outgoingInvites.length > 0) && (
-        <div className="mt-3 flex flex-col gap-2 border-t border-line pt-3">
-          {incomingInvites.map((invite) => (
-            <div
-              key={invite.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] bg-paper px-3 py-2"
-            >
-              <div className="flex items-center gap-2">
-                <Avatar name={invite.hostName} src={invite.hostAvatar} />
-                <span className="text-[12px] text-ink">
-                  <strong>{invite.hostName}</strong> wants to take a photo strip with you
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onAcceptInvite(invite.id)}
-                  className="flex cursor-pointer items-center gap-1 rounded-[5px] border-0 bg-accent px-3 py-1.5 font-sans text-[11px] font-semibold text-white hover:bg-accent-hover"
-                >
-                  <Check size={12} />
-                  Accept
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onEndSession(invite.id)}
-                  className="flex cursor-pointer items-center gap-1 rounded-[5px] border-0 bg-mat px-2.5 py-1.5 font-sans text-[11px] font-semibold text-ink hover:bg-mat-hover"
-                >
-                  <X size={12} />
-                  Decline
-                </button>
-              </div>
-            </div>
-          ))}
-
-          {outgoingInvites.map((invite) => (
-            <div
-              key={invite.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] bg-paper px-3 py-2"
-            >
-              <div className="flex items-center gap-2">
-                <Avatar name={invite.guestName} src={invite.guestAvatar} />
-                <span className="text-[12px] text-muted">
-                  Invite sent to <strong className="text-ink">{invite.guestName}</strong> — waiting
-                  to accept…
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onEndSession(invite.id)}
-                className="cursor-pointer rounded-[5px] border-0 bg-mat px-2.5 py-1 font-sans text-[11px] font-medium text-ink hover:bg-mat-hover"
-              >
-                Cancel
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      {roomError && <p className="m-0 mt-2 text-[11px] text-[#b4482a]">{roomError}</p>}
     </section>
   );
 }

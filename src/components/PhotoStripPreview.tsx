@@ -1,4 +1,4 @@
-import type { DesignId, LayoutCount, PairStyle } from '../lib/pairService';
+import type { DesignId, LayoutCount, PairStyle } from '../lib/types';
 import { formatStripDate, type StripSlot } from '../lib/photoBooth';
 
 interface DesignClassSet {

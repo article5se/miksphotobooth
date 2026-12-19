@@ -6,37 +6,12 @@ import {
   useRef,
   useState,
 } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { PairPanel } from './components/PairPanel';
 import { PhotoStripPreview } from './components/PhotoStripPreview';
 import {
-  auth,
-  ensureAuthPersistence,
-  formatAuthErrorMessage,
-  googleProvider,
-  popupResolver,
-} from './lib/firebase';
-import {
-  acceptPairInvite,
-  type BoothConfig,
-  createPairInvite,
-  type DesignId,
-  endPairSession,
-  findUserByGmail,
-  type LayoutCount,
-  makeSafeId,
-  type MemberRole,
-  type PairFrame,
-  type PairSession,
-  type PairStyle,
-  sanitizeCaption,
-  subscribeMyPairSessions,
-  subscribeRoundFrames,
-  syncSignedInUser,
-  triggerPairCountdown,
-  updatePairBoothConfig,
-  uploadPairFrame,
-} from './lib/pairService';
+  BoothRoomClient,
+  readRoomCodeFromUrl,
+} from './lib/roomConnection';
 import {
   capturePairSyncFrame,
   captureVideoFrame,
@@ -51,6 +26,17 @@ import {
   type StripSlot,
   triggerBlobDownload,
 } from './lib/photoBooth';
+import {
+  type BoothConfig,
+  type DesignId,
+  type LayoutCount,
+  makeSafeId,
+  type MemberRole,
+  type PairStyle,
+  type RoomState,
+  sanitizeCaption,
+  sanitizeDisplayName,
+} from './lib/types';
 
 const DESIGN_SWATCH_BG: Record<DesignId, string> = {
   cream: 'bg-[#fffdf9] border-[#d6cbc0]',
@@ -80,6 +66,8 @@ const FILTER_SWATCH_BG: Record<FilterKey, string> = {
   noir: 'bg-[#383431]',
 };
 
+const NAME_STORAGE_KEY = 'little-moments-nickname';
+
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -90,21 +78,37 @@ export default function App() {
   const syncCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const roomClientRef = useRef<BoothRoomClient | null>(null);
   const sessionTokenRef = useRef(0);
+
   const filterRef = useRef<FilterKey>('normal');
   const mirrorRef = useRef(true);
-  const handledSeqRef = useRef<string>('');
-  const captionDebounceRef = useRef<number | null>(null);
   const cameraReadyRef = useRef(false);
+  const layoutCountRef = useRef<LayoutCount>(3);
+  const pairStyleRef = useRef<PairStyle>('duo');
+  const myRoleRef = useRef<MemberRole>('host');
+  const activeRoundRef = useRef<string>('');
 
-  // Auth & Pairing state
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState('');
-  const [pairSessions, setPairSessions] = useState<PairSession[]>([]);
-  const [remoteFrames, setRemoteFrames] = useState<PairFrame[]>([]);
-  const [localPairPhotos, setLocalPairPhotos] = useState<Record<number, string>>({});
+  // Room pairing state (works on any free static host — no login required!)
+  const [initialJoinCode] = useState(() => readRoomCodeFromUrl());
+  const [roomState, setRoomState] = useState<RoomState>('idle');
+  const [roomCode, setRoomCode] = useState('');
+  const [roomError, setRoomError] = useState('');
+  const [myRole, setMyRole] = useState<MemberRole>('host');
+  const [myName, setMyName] = useState(() => {
+    try {
+      return window.localStorage.getItem(NAME_STORAGE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [partnerName, setPartnerName] = useState('Friend');
+  const [partnerCameraReady, setPartnerCameraReady] = useState(false);
+
+  // Paired frame stores
+  const [pairRoundId, setPairRoundId] = useState('');
+  const [hostPairPhotos, setHostPairPhotos] = useState<Record<number, string>>({});
+  const [guestPairPhotos, setGuestPairPhotos] = useState<Record<number, string>>({});
 
   // Camera & Booth state
   const [cameraReady, setCameraReady] = useState(false);
@@ -127,10 +131,12 @@ export default function App() {
   const [countdownTick, setCountdownTick] = useState(0);
   const [flashTick, setFlashTick] = useState(0);
   const [status, setStatus] = useState(
-    'Your photos stay on this device in solo mode. Sign in with Gmail to pair with a friend.',
+    'Your photos stay private between devices. Create a room code above to pair with a friend.',
   );
 
-  // Sync refs
+  const isPaired = roomState === 'connected';
+
+  // Keep refs synchronized for async capture loops and WebRTC callbacks
   useEffect(() => {
     filterRef.current = filter;
   }, [filter]);
@@ -143,166 +149,87 @@ export default function App() {
     cameraReadyRef.current = cameraReady;
   }, [cameraReady]);
 
-  // Derived active session & invites
-  const activeSession = useMemo(
-    () => pairSessions.find((s) => s.status === 'active') ?? null,
-    [pairSessions],
-  );
-
-  const incomingInvites = useMemo(
-    () =>
-      user
-        ? pairSessions.filter((s) => s.status === 'invited' && s.guestUid === user.uid)
-        : [],
-    [pairSessions, user],
-  );
-
-  const outgoingInvites = useMemo(
-    () =>
-      user
-        ? pairSessions.filter((s) => s.status === 'invited' && s.hostUid === user.uid)
-        : [],
-    [pairSessions, user],
-  );
-
-  const isPaired = Boolean(activeSession && user);
-  const myRole: MemberRole | null = useMemo(() => {
-    if (!activeSession || !user) return null;
-    return activeSession.hostUid === user.uid ? 'host' : 'guest';
-  }, [activeSession, user]);
-
-  // Sync shared booth settings from active session into local UI
   useEffect(() => {
-    if (!activeSession) return;
-    setLayoutCount(activeSession.layoutCount);
-    setDesignId(activeSession.designId);
-    setPairStyle(activeSession.pairStyle);
-    setCaption(activeSession.caption);
-    setShowDate(activeSession.showDate);
-  }, [
-    activeSession?.id,
-    activeSession?.layoutCount,
-    activeSession?.designId,
-    activeSession?.pairStyle,
-    activeSession?.caption,
-    activeSession?.showDate,
-  ]);
+    layoutCountRef.current = layoutCount;
+  }, [layoutCount]);
 
-  // Clear local pair captures when round or active session changes
-  const activeSessionId = activeSession?.id ?? '';
-  const activeRoundId = activeSession?.roundId ?? '';
   useEffect(() => {
-    setLocalPairPhotos({});
-    setRemoteFrames([]);
-  }, [activeSessionId, activeRoundId]);
+    pairStyleRef.current = pairStyle;
+  }, [pairStyle]);
 
-  // Auth listener
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser) {
-        void syncSignedInUser(nextUser).catch((err) => {
-          console.error('Failed to sync user profile:', err);
-        });
-      } else {
-        setPairSessions([]);
-        setRemoteFrames([]);
-        setLocalPairPhotos({});
-      }
-    });
-    return unsubscribe;
+    myRoleRef.current = myRole;
+  }, [myRole]);
+
+  useEffect(() => {
+    activeRoundRef.current = pairRoundId;
+  }, [pairRoundId]);
+
+  const handleChangeMyName = useCallback((value: string) => {
+    setMyName(value);
+    try {
+      window.localStorage.setItem(NAME_STORAGE_KEY, value);
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
-  // Subscribe to my pair sessions when authenticated
-  const uid = user?.uid ?? '';
-  useEffect(() => {
-    if (!authReady || !uid) return;
-    const unsubscribe = subscribeMyPairSessions(
-      uid,
-      (sessions) => setPairSessions(sessions),
-      () => {
-        setStatus('Could not sync pairing sessions right now. Please refresh and try again.');
-      },
-    );
-    return unsubscribe;
-  }, [authReady, uid]);
+  const currentConfig: BoothConfig = useMemo(
+    () => ({
+      layoutCount,
+      designId,
+      pairStyle,
+      caption: sanitizeCaption(caption),
+      showDate,
+    }),
+    [layoutCount, designId, pairStyle, caption, showDate],
+  );
 
-  // Subscribe to active round frames
-  useEffect(() => {
-    if (!authReady || !uid || !activeSessionId || !activeRoundId) return;
-    const unsubscribe = subscribeRoundFrames(
-      activeSessionId,
-      activeRoundId,
-      (frames) => setRemoteFrames(frames),
-      () => {
-        setStatus('Could not load partner photos for this round.');
-      },
-    );
-    return unsubscribe;
-  }, [authReady, uid, activeSessionId, activeRoundId]);
-
-  const stopCamera = useCallback(() => {
-    sessionTokenRef.current += 1;
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    setCameraReady(false);
-    setBusy(false);
-    setCountdownText('');
+  const applyRemoteConfig = useCallback((cfg: BoothConfig) => {
+    setLayoutCount(cfg.layoutCount);
+    setDesignId(cfg.designId);
+    setPairStyle(cfg.pairStyle);
+    setCaption(sanitizeCaption(cfg.caption));
+    setShowDate(Boolean(cfg.showDate));
   }, []);
-
-  useEffect(() => {
-    const handleBeforeUnload = () => stopCamera();
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => {
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-      if (captionDebounceRef.current) {
-        window.clearTimeout(captionDebounceRef.current);
-      }
-      stopCamera();
-    };
-  }, [stopCamera]);
 
   // Run synchronized paired capture loop
   const executePairedRound = useCallback(
-    async (session: PairSession, role: MemberRole, currentUid: string) => {
+    async (roundId: string, initialDelayMs: number) => {
       const token = sessionTokenRef.current + 1;
       sessionTokenRef.current = token;
 
-      const totalShots = session.layoutCount;
+      const totalShots = layoutCountRef.current;
+      const role = myRoleRef.current;
+      const style = pairStyleRef.current;
+
+      setPairRoundId(roundId);
+      activeRoundRef.current = roundId;
+      setHostPairPhotos({});
+      setGuestPairPhotos({});
       setBusy(true);
-      setLocalPairPhotos({});
       setStatus(`Paired shoot starting! ${totalShots} synchronized shots.`);
 
       try {
-        // Wait until the coordinated targetMs for shot 0
-        const now = Date.now();
-        const remainingToStart = Math.max(0, session.countdownTargetMs - now);
-
         for (let shot = 0; shot < totalShots; shot += 1) {
           if (sessionTokenRef.current !== token) return;
 
-          const waitDuration = shot === 0 ? remainingToStart : 2550;
-          const stepMs = Math.max(250, Math.min(850, waitDuration / 3));
-
           const myTurn =
-            session.pairStyle === 'duo' ||
-            (session.pairStyle === 'alternate' &&
+            style === 'duo' ||
+            (style === 'alternate' &&
               ((role === 'host' && shot % 2 === 0) ||
                 (role === 'guest' && shot % 2 === 1)));
 
           setStatus(
-            session.pairStyle === 'duo'
+            style === 'duo'
               ? `Shot ${shot + 1} of ${totalShots} — pose together!`
               : myTurn
                 ? `Shot ${shot + 1} of ${totalShots} — your turn!`
                 : `Shot ${shot + 1} of ${totalShots} — partner's turn…`,
           );
+
+          const totalWait = shot === 0 ? Math.max(1500, initialDelayMs) : 2550;
+          const stepMs = Math.max(300, Math.min(850, totalWait / 3));
 
           for (let n = 3; n >= 1; n -= 1) {
             if (sessionTokenRef.current !== token) return;
@@ -315,7 +242,13 @@ export default function App() {
           setCountdownText('✳');
           setCountdownTick((t) => t + 1);
 
-          if (myTurn && cameraReadyRef.current && videoRef.current && captureCanvasRef.current && syncCanvasRef.current) {
+          if (
+            myTurn &&
+            cameraReadyRef.current &&
+            videoRef.current &&
+            captureCanvasRef.current &&
+            syncCanvasRef.current
+          ) {
             setFlashTick((t) => t + 1);
             const highRes = captureVideoFrame(
               videoRef.current,
@@ -329,19 +262,16 @@ export default function App() {
               filterRef.current,
               mirrorRef.current,
             );
-            setLocalPairPhotos((prev) => ({ ...prev, [shot]: highRes }));
-            void uploadPairFrame(
-              session.id,
-              session.roundId,
-              shot,
-              currentUid,
-              role,
-              syncJpeg,
-            ).catch(() => {
-              setStatus('One photo could not upload to your partner. Try retaking if missing.');
-            });
+
+            if (role === 'host') {
+              setHostPairPhotos((prev) => ({ ...prev, [shot]: highRes }));
+            } else {
+              setGuestPairPhotos((prev) => ({ ...prev, [shot]: highRes }));
+            }
+
+            roomClientRef.current?.sendFrame(roundId, shot, role, syncJpeg);
           } else if (myTurn && !cameraReadyRef.current) {
-            setStatus('Enable your camera so your side joins the photo strip!');
+            setStatus('Enable your camera so your side joins the strip!');
           }
 
           await wait(240);
@@ -354,7 +284,7 @@ export default function App() {
         }
 
         if (sessionTokenRef.current === token) {
-          setStatus('Duo strip complete! Waiting a moment for any final partner frames…');
+          setStatus('Duo strip complete! Customize the design or download your keepsake.');
         }
       } catch {
         if (sessionTokenRef.current === token) {
@@ -370,82 +300,156 @@ export default function App() {
     [],
   );
 
-  // Trigger paired round automatically when countdownSeq increments in Firestore
+  // Initialize PeerJS room client once
   useEffect(() => {
-    if (!activeSession || !myRole || !user) return;
-    if (activeSession.countdownSeq <= 0 || activeSession.countdownTargetMs <= 0) return;
+    const client = new BoothRoomClient({
+      onWaiting: (code) => {
+        setRoomCode(code);
+        setRoomState('waiting');
+        setRoomError('');
+        setStatus(`Room ${code} ready! Share the code or invite link with your friend.`);
+      },
+      onConnected: (name, partnerCam, remoteConfig) => {
+        setPartnerName(name);
+        setPartnerCameraReady(partnerCam);
+        setRoomState('connected');
+        setRoomError('');
+        if (remoteConfig) {
+          applyRemoteConfig(remoteConfig);
+        }
+        setStatus(`Paired with ${name}! Turn on your cameras and start a duo session.`);
+      },
+      onPartnerCamera: (ready) => {
+        setPartnerCameraReady(ready);
+      },
+      onConfig: (cfg) => {
+        applyRemoteConfig(cfg);
+      },
+      onStartRound: (roundId, delayMs) => {
+        void executePairedRound(roundId, delayMs);
+      },
+      onRetake: (roundId) => {
+        sessionTokenRef.current += 1;
+        setBusy(false);
+        setCountdownText('');
+        setPairRoundId(roundId);
+        activeRoundRef.current = roundId;
+        setHostPairPhotos({});
+        setGuestPairPhotos({});
+        setStatus('Cleared! Start a new duo session whenever you are both ready.');
+      },
+      onFrame: (frame) => {
+        if (frame.roundId !== activeRoundRef.current) return;
+        if (frame.role === 'host') {
+          setHostPairPhotos((prev) => ({ ...prev, [frame.shotIndex]: frame.imageData }));
+        } else {
+          setGuestPairPhotos((prev) => ({ ...prev, [frame.shotIndex]: frame.imageData }));
+        }
+      },
+      onPartnerLeft: () => {
+        sessionTokenRef.current += 1;
+        setBusy(false);
+        setCountdownText('');
+        setRoomState('idle');
+        setRoomCode('');
+        setPartnerCameraReady(false);
+        setHostPairPhotos({});
+        setGuestPairPhotos({});
+        setStatus('Your partner left the room. Back in solo mode.');
+      },
+      onError: (message) => {
+        setRoomError(message);
+        setRoomState('idle');
+        setRoomCode('');
+      },
+    });
+    roomClientRef.current = client;
 
-    const seqKey = `${activeSession.id}:${activeSession.roundId}:${activeSession.countdownSeq}`;
-    if (handledSeqRef.current === seqKey) return;
+    return () => {
+      client.destroy();
+      roomClientRef.current = null;
+    };
+  }, [applyRemoteConfig, executePairedRound]);
 
-    // Ignore stale countdown triggers older than 12 seconds (e.g. when reopening tab)
-    if (Date.now() - activeSession.countdownTargetMs > 12000) {
-      handledSeqRef.current = seqKey;
-      return;
+  // Camera cleanup
+  const stopCamera = useCallback(() => {
+    sessionTokenRef.current += 1;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
     }
-
-    handledSeqRef.current = seqKey;
-    void executePairedRound(activeSession, myRole, user.uid);
-  }, [activeSession, myRole, user, executePairedRound]);
-
-  // Auth actions
-  const handleSignIn = useCallback(async () => {
-    if (authBusy) return;
-    setAuthBusy(true);
-    setAuthError('');
-    try {
-      await ensureAuthPersistence();
-      const result = await signInWithPopup(auth, googleProvider, popupResolver);
-
-      // Keep login successful even if profile directory sync runs into a temporary issue
-      try {
-        await syncSignedInUser(result.user);
-        setStatus('Signed in with Gmail! Search your friend’s Gmail above to pair up.');
-      } catch (syncErr) {
-        console.error('Profile sync error after sign-in:', syncErr);
-        setStatus('Signed in with Gmail! (Note: profile directory sync had a hiccup.)');
-      }
-    } catch (err) {
-      console.error('Google Sign-In error:', err);
-      const friendly = formatAuthErrorMessage(err);
-      setAuthError(friendly);
-    } finally {
-      setAuthBusy(false);
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
     }
-  }, [authBusy]);
-
-  const handleSignOut = useCallback(async () => {
-    try {
-      await signOut(auth);
-      setStatus('Signed out. You can still use the photo booth in solo mode.');
-    } catch {
-      setStatus('Could not sign out right now.');
-    }
+    setCameraReady(false);
+    setBusy(false);
+    setCountdownText('');
+    roomClientRef.current?.sendCameraReady(false);
   }, []);
 
-  const currentConfig: BoothConfig = useMemo(
-    () => ({
-      layoutCount,
-      designId,
-      pairStyle,
-      caption: sanitizeCaption(caption),
-      showDate,
-    }),
-    [layoutCount, designId, pairStyle, caption, showDate],
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      stopCamera();
+      roomClientRef.current?.leave();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      stopCamera();
+    };
+  }, [stopCamera]);
+
+  // Room controls
+  const handleCreateRoom = useCallback(() => {
+    setRoomError('');
+    setMyRole('host');
+    myRoleRef.current = 'host';
+    setRoomState('creating');
+    roomClientRef.current?.hostRoom(
+      sanitizeDisplayName(myName),
+      cameraReadyRef.current,
+      currentConfig,
+    );
+  }, [currentConfig, myName]);
+
+  const handleJoinRoom = useCallback(
+    (code: string) => {
+      setRoomError('');
+      setMyRole('guest');
+      myRoleRef.current = 'guest';
+      setRoomCode(code);
+      setRoomState('joining');
+      roomClientRef.current?.joinRoom(
+        code,
+        sanitizeDisplayName(myName),
+        cameraReadyRef.current,
+      );
+    },
+    [myName],
   );
 
-  const pushConfigIfPaired = useCallback(
+  const handleLeaveRoom = useCallback(() => {
+    sessionTokenRef.current += 1;
+    setBusy(false);
+    setCountdownText('');
+    roomClientRef.current?.leave();
+    setRoomState('idle');
+    setRoomCode('');
+    setRoomError('');
+    setPartnerCameraReady(false);
+    setHostPairPhotos({});
+    setGuestPairPhotos({});
+    setStatus('Left the room. You can still take solo photos or start a new room.');
+  }, []);
+
+  // Shared booth settings synced live over P2P
+  const broadcastConfig = useCallback(
     (override?: Partial<BoothConfig>) => {
-      if (!activeSession) return;
-      const merged: BoothConfig = {
-        ...currentConfig,
-        ...override,
-      };
-      void updatePairBoothConfig(activeSession.id, merged).catch(() => {
-        setStatus('Could not sync design change to your partner.');
-      });
+      if (!isPaired) return;
+      const merged: BoothConfig = { ...currentConfig, ...override };
+      roomClientRef.current?.sendConfig(merged);
     },
-    [activeSession, currentConfig],
+    [currentConfig, isPaired],
   );
 
   const handleSelectLayout = useCallback(
@@ -454,108 +458,43 @@ export default function App() {
       if (!isPaired && soloPhotos.length > count) {
         setSoloPhotos((prev) => prev.slice(0, count));
       }
-      pushConfigIfPaired({ layoutCount: count });
+      broadcastConfig({ layoutCount: count });
     },
-    [isPaired, soloPhotos.length, pushConfigIfPaired],
+    [broadcastConfig, isPaired, soloPhotos.length],
   );
 
   const handleSelectDesign = useCallback(
     (nextDesign: DesignId) => {
       setDesignId(nextDesign);
-      pushConfigIfPaired({ designId: nextDesign });
+      broadcastConfig({ designId: nextDesign });
     },
-    [pushConfigIfPaired],
+    [broadcastConfig],
   );
 
   const handleSelectPairStyle = useCallback(
     (nextStyle: PairStyle) => {
       setPairStyle(nextStyle);
-      pushConfigIfPaired({ pairStyle: nextStyle });
+      broadcastConfig({ pairStyle: nextStyle });
     },
-    [pushConfigIfPaired],
+    [broadcastConfig],
   );
 
   const handleCaptionChange = useCallback(
     (nextCaption: string) => {
       const clipped = nextCaption.slice(0, 40);
       setCaption(clipped);
-      if (!activeSession) return;
-      if (captionDebounceRef.current) {
-        window.clearTimeout(captionDebounceRef.current);
-      }
-      captionDebounceRef.current = window.setTimeout(() => {
-        void updatePairBoothConfig(activeSession.id, {
-          ...currentConfig,
-          caption: sanitizeCaption(clipped),
-        }).catch(() => {});
-      }, 1000);
+      broadcastConfig({ caption: sanitizeCaption(clipped) });
     },
-    [activeSession, currentConfig],
+    [broadcastConfig],
   );
 
   const handleToggleDate = useCallback(
     (checked: boolean) => {
       setShowDate(checked);
-      pushConfigIfPaired({ showDate: checked });
+      broadcastConfig({ showDate: checked });
     },
-    [pushConfigIfPaired],
+    [broadcastConfig],
   );
-
-  const handleInviteByEmail = useCallback(
-    async (email: string): Promise<{ ok: boolean; message: string }> => {
-      if (!user) return { ok: false, message: 'Sign in with Gmail first.' };
-      const normalized = email.trim().toLowerCase();
-      if (user.email && normalized === user.email.toLowerCase()) {
-        return { ok: false, message: "That's your own Gmail! Enter a friend's Gmail address." };
-      }
-
-      try {
-        const friend = await findUserByGmail(normalized);
-        if (!friend) {
-          return {
-            ok: false,
-            message: 'No account found for that Gmail yet. Ask them to sign in here once first!',
-          };
-        }
-
-        const alreadyPending = pairSessions.some(
-          (s) =>
-            (s.status === 'invited' || s.status === 'active') &&
-            s.memberUids.includes(friend.uid),
-        );
-        if (alreadyPending) {
-          return { ok: false, message: `You already have an invite or session with ${friend.displayName}.` };
-        }
-
-        await createPairInvite(user, friend, currentConfig);
-        return { ok: true, message: `Invite sent to ${friend.displayName}!` };
-      } catch {
-        return { ok: false, message: 'Could not search right now. Please try again.' };
-      }
-    },
-    [user, pairSessions, currentConfig],
-  );
-
-  const handleAcceptInvite = useCallback(async (sessionId: string) => {
-    try {
-      await acceptPairInvite(sessionId);
-      setStatus('Paired! Enable your camera, then click Start duo session together.');
-    } catch {
-      setStatus('Could not accept that invite. It may have been canceled.');
-    }
-  }, []);
-
-  const handleEndSession = useCallback(async (sessionId: string) => {
-    sessionTokenRef.current += 1;
-    setBusy(false);
-    setCountdownText('');
-    try {
-      await endPairSession(sessionId);
-      setStatus('Left the paired session. Back in solo mode.');
-    } catch {
-      setStatus('Could not leave the session right now.');
-    }
-  }, []);
 
   // Camera enable / disable
   const enableCamera = useCallback(async () => {
@@ -592,6 +531,7 @@ export default function App() {
       video.srcObject = nextStream;
       await video.play();
       setCameraReady(true);
+      roomClientRef.current?.sendCameraReady(true);
       setStatus(
         isPaired
           ? 'Camera ready! Start your duo session when both of you are set.'
@@ -643,16 +583,10 @@ export default function App() {
   const startSession = useCallback(async () => {
     if (busy) return;
 
-    if (isPaired && activeSession) {
-      const nextSeq = activeSession.countdownSeq + 1;
-      const nextRoundId = makeSafeId('rnd');
-      const targetMs = Date.now() + 2700;
-      setStatus('Syncing countdown with your partner…');
-      try {
-        await triggerPairCountdown(activeSession.id, nextRoundId, nextSeq, targetMs, 0);
-      } catch {
-        setStatus('Could not start the synced countdown. Please try again.');
-      }
+    if (isPaired) {
+      const roundId = makeSafeId('rnd');
+      roomClientRef.current?.sendStartRound(roundId, 2400);
+      void executePairedRound(roundId, 2400);
       return;
     }
 
@@ -702,68 +636,49 @@ export default function App() {
         setCountdownText('');
       }
     }
-  }, [activeSession, busy, cameraReady, isPaired, layoutCount, runSoloCountdown]);
+  }, [busy, cameraReady, executePairedRound, isPaired, layoutCount, runSoloCountdown]);
 
   // Build normalized slots for preview & download
   const { displaySlots, filledCount } = useMemo(() => {
-    if (!isPaired || !activeSession || !myRole) {
+    if (!isPaired) {
       const slots: StripSlot[] = Array.from({ length: layoutCount }).map((_, idx) => ({
         left: soloPhotos[idx] ?? null,
       }));
       return { displaySlots: slots, filledCount: Math.min(soloPhotos.length, layoutCount) };
     }
 
-    const hostFrames: Record<number, string> = {};
-    const guestFrames: Record<number, string> = {};
-
-    for (const f of remoteFrames) {
-      if (f.role === 'host') hostFrames[f.shotIndex] = f.imageData;
-      if (f.role === 'guest') guestFrames[f.shotIndex] = f.imageData;
-    }
-
-    // Prefer local high-res captures for your own side
-    Object.entries(localPairPhotos).forEach(([idxStr, src]) => {
-      const idx = Number(idxStr);
-      if (myRole === 'host') hostFrames[idx] = src;
-      else guestFrames[idx] = src;
-    });
-
     const slots: StripSlot[] = [];
     let count = 0;
 
     for (let i = 0; i < layoutCount; i += 1) {
       if (pairStyle === 'duo') {
-        const left = hostFrames[i] ?? null;
-        const right = guestFrames[i] ?? null;
+        const left = hostPairPhotos[i] ?? null;
+        const right = guestPairPhotos[i] ?? null;
         if (left || right) count += 1;
         slots.push({ left, right });
       } else {
-        const src = i % 2 === 0 ? hostFrames[i] ?? null : guestFrames[i] ?? null;
+        const src = i % 2 === 0 ? hostPairPhotos[i] ?? null : guestPairPhotos[i] ?? null;
         if (src) count += 1;
         slots.push({ left: src });
       }
     }
 
     return { displaySlots: slots, filledCount: count };
-  }, [isPaired, activeSession, myRole, layoutCount, soloPhotos, remoteFrames, localPairPhotos, pairStyle]);
+  }, [isPaired, layoutCount, soloPhotos, hostPairPhotos, guestPairPhotos, pairStyle]);
 
   const handleRetake = useCallback(() => {
     if (busy) return;
     sessionTokenRef.current += 1;
     setCountdownText('');
 
-    if (isPaired && activeSession) {
+    if (isPaired) {
       const nextRoundId = makeSafeId('rnd');
-      setLocalPairPhotos({});
-      setRemoteFrames([]);
-      void triggerPairCountdown(
-        activeSession.id,
-        nextRoundId,
-        activeSession.countdownSeq,
-        0,
-        0,
-      ).catch(() => {});
-      setStatus('Cleared! Start a new duo session whenever both of you are ready.');
+      setPairRoundId(nextRoundId);
+      activeRoundRef.current = nextRoundId;
+      setHostPairPhotos({});
+      setGuestPairPhotos({});
+      roomClientRef.current?.sendRetake(nextRoundId);
+      setStatus('Cleared! Start a new duo session whenever you are both ready.');
       return;
     }
 
@@ -773,7 +688,7 @@ export default function App() {
         ? 'Ready when you are. Start a new photo session!'
         : 'Enable your camera or upload photos to create a new keepsake.',
     );
-  }, [activeSession, busy, cameraReady, isPaired]);
+  }, [busy, cameraReady, isPaired]);
 
   const handleDownload = useCallback(async () => {
     if (filledCount === 0 || downloading) return;
@@ -815,7 +730,7 @@ export default function App() {
       if (!files.length || busy) return;
 
       if (isPaired) {
-        setStatus('Leave the duo session to upload solo photos from your device.');
+        setStatus('Leave the duo room to upload solo photos from your device.');
         return;
       }
 
@@ -853,12 +768,6 @@ export default function App() {
   );
 
   const activeFilter = FILTER_MAP[filter];
-  const partnerName =
-    activeSession && myRole
-      ? myRole === 'host'
-        ? activeSession.guestName
-        : activeSession.hostName
-      : 'Partner';
 
   return (
     <main className="mx-auto max-w-[1160px] px-[15px] py-[17px] md:px-[34px] md:pt-[25px] md:pb-[20px]">
@@ -884,25 +793,24 @@ export default function App() {
           <em className="font-serif font-semibold text-accent italic">memory.</em>
         </h1>
         <p className="mt-[12px] mb-0 text-[14px] text-muted">
-          Strike a pose solo, or pair with a friend&apos;s Gmail from anywhere.
+          Strike a pose solo, or share a room code to snap together from anywhere.
         </p>
       </section>
 
       <PairPanel
-        authReady={authReady}
-        user={user}
-        authBusy={authBusy}
-        authError={authError}
-        onSignIn={() => void handleSignIn()}
-        onSignOut={() => void handleSignOut()}
-        incomingInvites={incomingInvites}
-        outgoingInvites={outgoingInvites}
-        activeSession={activeSession}
+        roomState={roomState}
+        roomCode={roomCode}
+        initialJoinCode={initialJoinCode}
+        myName={myName}
+        onChangeMyName={handleChangeMyName}
+        partnerName={partnerName}
+        partnerCameraReady={partnerCameraReady}
         pairStyle={pairStyle}
         onChangePairStyle={handleSelectPairStyle}
-        onInviteByEmail={handleInviteByEmail}
-        onAcceptInvite={(id) => void handleAcceptInvite(id)}
-        onEndSession={(id) => void handleEndSession(id)}
+        onCreateRoom={handleCreateRoom}
+        onJoinRoom={handleJoinRoom}
+        onLeaveRoom={handleLeaveRoom}
+        roomError={roomError}
         busy={busy}
       />
 
