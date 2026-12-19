@@ -110,7 +110,7 @@ service cloud.firestore {
         && data.guestAvatar is string && data.guestAvatar.size() <= 500
         && data.status in ['invited', 'active', 'ended']
         && data.layoutCount is int && data.layoutCount in [1, 2, 3, 4, 6, 8]
-        && data.designId in ['cream', 'film', 'terracotta', 'sage', 'blush', 'sky']
+        && data.designId in ['cream', 'film', 'terracotta', 'sage', 'blush', 'sky', 'vintage', 'blur', 'mist']
         && data.pairStyle in ['duo', 'alternate']
         && data.caption is string && data.caption.size() <= 40
         && data.showDate is bool

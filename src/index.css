@@ -45,8 +45,20 @@
   filter: sepia(0.48) contrast(0.92) saturate(0.8);
 }
 
+.preview-filter-vintage-sepia {
+  filter: sepia(0.7) contrast(0.94) brightness(0.98) saturate(0.76);
+}
+
 .preview-filter-soft {
   filter: brightness(1.08) saturate(0.78);
+}
+
+.preview-filter-dreamy-blur {
+  filter: blur(1.8px) brightness(1.06) saturate(0.94) contrast(0.96);
+}
+
+.preview-filter-film-blur {
+  filter: blur(2.2px) sepia(0.32) contrast(0.9) brightness(1.05);
 }
 
 .preview-filter-golden {
@@ -80,6 +92,31 @@
     transparent 13px,
     transparent 20px
   );
+}
+
+/* Vintage aged paper texture & vignette */
+.vintage-paper-bg {
+  background:
+    radial-gradient(circle at 20% 15%, rgba(255, 249, 234, 0.8), transparent 60%),
+    radial-gradient(circle at 82% 88%, rgba(164, 126, 86, 0.24), transparent 58%),
+    linear-gradient(160deg, #f3e8d2 0%, #e6d5b8 100%);
+}
+
+/* Soft blurry aura card background */
+.blur-aura-bg {
+  background:
+    radial-gradient(circle at 18% 12%, rgba(244, 198, 179, 0.85), transparent 55%),
+    radial-gradient(circle at 86% 24%, rgba(203, 214, 236, 0.82), transparent 52%),
+    radial-gradient(circle at 50% 92%, rgba(235, 206, 221, 0.8), transparent 60%),
+    #f5eff2;
+}
+
+/* Darkroom soft mist card background */
+.darkroom-mist-bg {
+  background:
+    radial-gradient(circle at 25% 20%, rgba(120, 108, 98, 0.55), transparent 55%),
+    radial-gradient(circle at 80% 85%, rgba(182, 134, 108, 0.35), transparent 58%),
+    #1c1a19;
 }
 
 @keyframes shutter-flash {

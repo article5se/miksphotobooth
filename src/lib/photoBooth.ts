@@ -5,7 +5,10 @@ export type FilterKey =
   | 'warm'
   | 'mono'
   | 'vintage'
+  | 'vintage-sepia'
   | 'soft'
+  | 'dreamy-blur'
+  | 'film-blur'
   | 'golden'
   | 'fade'
   | 'mint'
@@ -43,6 +46,34 @@ export const FILTERS: FilterOption[] = [
     swatch: '#dfa055',
   },
   {
+    value: 'vintage',
+    label: 'Vintage',
+    css: 'sepia(0.48) contrast(0.92) saturate(0.8)',
+    className: 'preview-filter-vintage',
+    swatch: '#b59978',
+  },
+  {
+    value: 'vintage-sepia',
+    label: 'Antique sepia',
+    css: 'sepia(0.7) contrast(0.94) brightness(0.98) saturate(0.76)',
+    className: 'preview-filter-vintage-sepia',
+    swatch: '#8f7052',
+  },
+  {
+    value: 'dreamy-blur',
+    label: 'Dreamy blur',
+    css: 'blur(1.8px) brightness(1.06) saturate(0.94) contrast(0.96)',
+    className: 'preview-filter-dreamy-blur',
+    swatch: '#e8dde5',
+  },
+  {
+    value: 'film-blur',
+    label: 'Film blur',
+    css: 'blur(2.2px) sepia(0.32) contrast(0.9) brightness(1.05)',
+    className: 'preview-filter-film-blur',
+    swatch: '#d4c1ae',
+  },
+  {
     value: 'rosy',
     label: 'Rosy',
     css: 'sepia(0.18) hue-rotate(-24deg) saturate(1.18) brightness(1.05)',
@@ -69,13 +100,6 @@ export const FILTERS: FilterOption[] = [
     css: 'hue-rotate(-14deg) saturate(0.9) brightness(1.05) contrast(1.02)',
     className: 'preview-filter-mint',
     swatch: '#a9c7bf',
-  },
-  {
-    value: 'vintage',
-    label: 'Vintage',
-    css: 'sepia(0.48) contrast(0.92) saturate(0.8)',
-    className: 'preview-filter-vintage',
-    swatch: '#b59978',
   },
   {
     value: 'mono',
@@ -110,7 +134,9 @@ export interface DesignOption {
   slotBg: string;
   slotBorder: string;
   hasSprockets?: boolean;
-  swatchRing: string;
+  isVintage?: boolean;
+  isBlurAura?: boolean;
+  isDarkMist?: boolean;
 }
 
 export const DESIGNS: DesignOption[] = [
@@ -122,7 +148,36 @@ export const DESIGNS: DesignOption[] = [
     subColor: '#9e9388',
     slotBg: '#ece4d9',
     slotBorder: '#ded4c8',
-    swatchRing: '#d6cbc0',
+  },
+  {
+    id: 'vintage',
+    label: 'Vintage parchment',
+    bg: '#ede0c8',
+    captionColor: '#56412f',
+    subColor: '#846850',
+    slotBg: '#d8c5a8',
+    slotBorder: '#bfa684',
+    isVintage: true,
+  },
+  {
+    id: 'blur',
+    label: 'Blur aura',
+    bg: '#f4edf1',
+    captionColor: '#5a5059',
+    subColor: '#8b7e89',
+    slotBg: '#e7dde3',
+    slotBorder: 'rgba(255,255,255,0.75)',
+    isBlurAura: true,
+  },
+  {
+    id: 'mist',
+    label: 'Darkroom mist',
+    bg: '#1c1a19',
+    captionColor: '#efe6dc',
+    subColor: '#b0a398',
+    slotBg: '#2b2725',
+    slotBorder: 'rgba(255,244,232,0.22)',
+    isDarkMist: true,
   },
   {
     id: 'film',
@@ -133,7 +188,6 @@ export const DESIGNS: DesignOption[] = [
     slotBg: '#2e2925',
     slotBorder: '#433c36',
     hasSprockets: true,
-    swatchRing: '#1f1c19',
   },
   {
     id: 'terracotta',
@@ -143,7 +197,6 @@ export const DESIGNS: DesignOption[] = [
     subColor: '#fae0d3',
     slotBg: '#c95f38',
     slotBorder: 'rgba(255,249,242,0.35)',
-    swatchRing: '#b85430',
   },
   {
     id: 'sage',
@@ -153,7 +206,6 @@ export const DESIGNS: DesignOption[] = [
     subColor: '#e2eadf',
     slotBg: '#6d8267',
     slotBorder: 'rgba(251,250,246,0.35)',
-    swatchRing: '#64795d',
   },
   {
     id: 'blush',
@@ -163,7 +215,6 @@ export const DESIGNS: DesignOption[] = [
     subColor: '#96766d',
     slotBg: '#e4c9c0',
     slotBorder: '#d9b9ae',
-    swatchRing: '#dbb9ae',
   },
   {
     id: 'sky',
@@ -173,7 +224,6 @@ export const DESIGNS: DesignOption[] = [
     subColor: '#6c8294',
     slotBg: '#c8d7e3',
     slotBorder: '#b7c8d6',
-    swatchRing: '#b4c7d6',
   },
 ];
 
@@ -268,13 +318,40 @@ function applyContrast(r: number, g: number, b: number, amount: number): [number
   ];
 }
 
+function applySoftBlurFallback(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scale = 0.28,
+): void {
+  const small = document.createElement('canvas');
+  small.width = Math.max(16, Math.round(width * scale));
+  small.height = Math.max(12, Math.round(height * scale));
+  const sctx = small.getContext('2d');
+  if (!sctx) return;
+  sctx.imageSmoothingEnabled = true;
+  sctx.drawImage(canvas, 0, 0, small.width, small.height);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(small, 0, 0, width, height);
+  ctx.restore();
+}
+
 function applyPixelFilterFallback(
+  canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   filter: FilterKey,
 ): void {
   if (filter === 'normal') return;
+
+  if (filter === 'dreamy-blur' || filter === 'film-blur') {
+    applySoftBlurFallback(canvas, ctx, width, height, filter === 'film-blur' ? 0.24 : 0.3);
+  }
+
   const imgData = ctx.getImageData(0, 0, width, height);
   const d = imgData.data;
 
@@ -297,6 +374,25 @@ function applyPixelFilterFallback(
       [r, g, b] = applySepia(r, g, b, 0.48);
       [r, g, b] = applyContrast(r, g, b, 0.92);
       [r, g, b] = applySaturate(r, g, b, 0.8);
+    } else if (filter === 'vintage-sepia') {
+      [r, g, b] = applySepia(r, g, b, 0.7);
+      [r, g, b] = applyContrast(r, g, b, 0.94);
+      r *= 0.98;
+      g *= 0.98;
+      b *= 0.98;
+      [r, g, b] = applySaturate(r, g, b, 0.76);
+    } else if (filter === 'dreamy-blur') {
+      r *= 1.06;
+      g *= 1.06;
+      b *= 1.06;
+      [r, g, b] = applySaturate(r, g, b, 0.94);
+      [r, g, b] = applyContrast(r, g, b, 0.96);
+    } else if (filter === 'film-blur') {
+      [r, g, b] = applySepia(r, g, b, 0.32);
+      [r, g, b] = applyContrast(r, g, b, 0.9);
+      r *= 1.05;
+      g *= 1.05;
+      b *= 1.05;
     } else if (filter === 'soft') {
       r *= 1.08;
       g *= 1.08;
@@ -336,16 +432,17 @@ function applyPixelFilterFallback(
 }
 
 /**
- * Draws a video or image into the destination rectangle using object-fit: cover
- * framing so non-4:3 sources are never squished or stretched.
+ * Draws the COMPLETE image or video frame inside the destination rectangle
+ * (object-fit: contain semantics) so nothing shot by the camera is ever cut off.
  */
-export function drawCoverImage(
+export function drawContainImage(
   ctx: CanvasRenderingContext2D,
   source: HTMLVideoElement | HTMLImageElement,
   dx: number,
   dy: number,
   dw: number,
   dh: number,
+  bgColor?: string,
 ): void {
   const sw =
     source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
@@ -354,34 +451,37 @@ export function drawCoverImage(
 
   if (!sw || !sh) return;
 
-  const sourceRatio = sw / sh;
-  const destRatio = dw / dh;
-
-  let sx = 0;
-  let sy = 0;
-  let cropW = sw;
-  let cropH = sh;
-
-  if (sourceRatio > destRatio) {
-    cropW = sh * destRatio;
-    sx = (sw - cropW) / 2;
-  } else if (sourceRatio < destRatio) {
-    cropH = sw / destRatio;
-    sy = (sh - cropH) / 2;
+  if (bgColor) {
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(dx, dy, dw, dh);
   }
 
-  ctx.drawImage(source, sx, sy, cropW, cropH, dx, dy, dw, dh);
+  const scale = Math.min(dw / sw, dh / sh);
+  const drawW = sw * scale;
+  const drawH = sh * scale;
+  const offsetX = dx + (dw - drawW) / 2;
+  const offsetY = dy + (dh - drawH) / 2;
+
+  ctx.drawImage(source, 0, 0, sw, sh, offsetX, offsetY, drawW, drawH);
 }
 
+/**
+ * Captures the FULL uncropped video frame preserving the camera's exact natural aspect ratio.
+ */
 export function captureVideoFrame(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
   filter: FilterKey,
   mirrored: boolean,
-  width = 960,
-  height = 720,
+  maxWidth = 960,
   quality = 0.92,
 ): string {
+  const vw = video.videoWidth || 960;
+  const vh = video.videoHeight || 720;
+  const scale = Math.min(1, maxWidth / vw);
+  const width = Math.max(1, Math.round(vw * scale));
+  const height = Math.max(1, Math.round(vh * scale));
+
   canvas.width = width;
   canvas.height = height;
 
@@ -397,18 +497,19 @@ export function captureVideoFrame(
     ctx.scale(-1, 1);
   }
   ctx.filter = useNativeFilter ? FILTER_MAP[filter].css : 'none';
-  drawCoverImage(ctx, video, 0, 0, width, height);
+  // Draw the entire natural camera frame without any cropping
+  ctx.drawImage(video, 0, 0, vw, vh, 0, 0, width, height);
   ctx.restore();
 
   if (!useNativeFilter && filter !== 'normal') {
-    applyPixelFilterFallback(ctx, width, height, filter);
+    applyPixelFilterFallback(canvas, ctx, width, height, filter);
   }
 
   return canvas.toDataURL('image/jpeg', quality);
 }
 
 /**
- * Produces a compact JPEG strictly under Firestore's 160 KB string cap
+ * Produces a compact uncropped JPEG strictly under Firestore's 160 KB string cap
  * for real-time two-person photo sharing.
  */
 export function capturePairSyncFrame(
@@ -417,18 +518,18 @@ export function capturePairSyncFrame(
   filter: FilterKey,
   mirrored: boolean,
 ): string {
-  const attempts: Array<[number, number, number]> = [
-    [480, 360, 0.76],
-    [400, 300, 0.65],
-    [320, 240, 0.56],
+  const attempts: Array<[number, number]> = [
+    [480, 0.76],
+    [400, 0.65],
+    [320, 0.56],
   ];
-  for (const [w, h, q] of attempts) {
-    const dataUrl = captureVideoFrame(video, canvas, filter, mirrored, w, h, q);
+  for (const [maxW, q] of attempts) {
+    const dataUrl = captureVideoFrame(video, canvas, filter, mirrored, maxW, q);
     if (dataUrl.length <= 155000) {
       return dataUrl;
     }
   }
-  return captureVideoFrame(video, canvas, filter, mirrored, 280, 210, 0.5);
+  return captureVideoFrame(video, canvas, filter, mirrored, 280, 0.5);
 }
 
 export function loadImage(src: string): Promise<HTMLImageElement> {
@@ -440,6 +541,9 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+/**
+ * Preserves the full uploaded photo with zero cropping.
+ */
 export async function processUploadedPhoto(
   file: File,
   filter: FilterKey,
@@ -447,9 +551,12 @@ export async function processUploadedPhoto(
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await loadImage(objectUrl);
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+
     const canvas = document.createElement('canvas');
-    const width = 960;
-    const height = 720;
     canvas.width = width;
     canvas.height = height;
 
@@ -461,11 +568,11 @@ export async function processUploadedPhoto(
     const useNativeFilter = browserSupportsCanvasFilter();
     ctx.save();
     ctx.filter = useNativeFilter ? FILTER_MAP[filter].css : 'none';
-    drawCoverImage(ctx, img, 0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
     ctx.restore();
 
     if (!useNativeFilter && filter !== 'normal') {
-      applyPixelFilterFallback(ctx, width, height, filter);
+      applyPixelFilterFallback(canvas, ctx, width, height, filter);
     }
 
     return canvas.toDataURL('image/jpeg', 0.92);
@@ -494,6 +601,91 @@ export interface GenerateStripOptions {
   pairStyle: PairStyle;
 }
 
+function drawRoundedCardBackground(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  design: DesignOption,
+): void {
+  ctx.fillStyle = design.bg;
+  ctx.fillRect(0, 0, width, height);
+
+  if (design.isVintage) {
+    const grad = ctx.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#f3e8d2');
+    grad.addColorStop(1, '#e6d5b8');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    const vignette = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.45,
+      width * 0.15,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.72,
+    );
+    vignette.addColorStop(0, 'rgba(255, 249, 234, 0.25)');
+    vignette.addColorStop(1, 'rgba(130, 92, 54, 0.26)');
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, width, height);
+
+    // Classic double archival inner border
+    ctx.strokeStyle = 'rgba(116, 86, 56, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(20, 20, width - 40, height - 40);
+    ctx.strokeStyle = 'rgba(116, 86, 56, 0.18)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(27, 27, width - 54, height - 54);
+  }
+
+  if (design.isBlurAura) {
+    ctx.fillStyle = '#f5eff2';
+    ctx.fillRect(0, 0, width, height);
+
+    const orbs: Array<[number, number, number, string]> = [
+      [width * 0.18, height * 0.12, width * 0.7, 'rgba(244, 198, 179, 0.72)'],
+      [width * 0.86, height * 0.28, width * 0.65, 'rgba(203, 214, 236, 0.7)'],
+      [width * 0.48, height * 0.9, width * 0.75, 'rgba(235, 206, 221, 0.68)'],
+    ];
+    orbs.forEach(([ox, oy, r, color]) => {
+      const g = ctx.createRadialGradient(ox, oy, 0, ox, oy, r);
+      g.addColorStop(0, color);
+      g.addColorStop(1, 'rgba(245, 239, 242, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, width, height);
+    });
+  }
+
+  if (design.isDarkMist) {
+    ctx.fillStyle = '#1c1a19';
+    ctx.fillRect(0, 0, width, height);
+
+    const g1 = ctx.createRadialGradient(width * 0.25, height * 0.18, 0, width * 0.25, height * 0.18, width * 0.75);
+    g1.addColorStop(0, 'rgba(128, 114, 102, 0.48)');
+    g1.addColorStop(1, 'rgba(28, 26, 25, 0)');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, width, height);
+
+    const g2 = ctx.createRadialGradient(width * 0.82, height * 0.86, 0, width * 0.82, height * 0.86, width * 0.7);
+    g2.addColorStop(0, 'rgba(182, 134, 108, 0.32)');
+    g2.addColorStop(1, 'rgba(28, 26, 25, 0)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  if (design.hasSprockets) {
+    ctx.fillStyle = 'rgba(246, 239, 229, 0.24)';
+    const holeW = 24;
+    const holeH = 18;
+    const step = 44;
+    for (let y = 30; y < height - 30; y += step) {
+      ctx.fillRect(22, y, holeW, holeH);
+      ctx.fillRect(width - 22 - holeW, y, holeW, holeH);
+    }
+  }
+}
+
 export async function generateStripBlob(options: GenerateStripOptions): Promise<Blob> {
   const { slots, layoutCount, designId, caption, showDate, isPaired, pairStyle } = options;
 
@@ -507,17 +699,28 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
   const isSingle = layoutCount === 1;
   const cols = layout.cols;
   const rows = layout.rows;
+  const useDuoSplit = isPaired && pairStyle === 'duo';
 
-  const sidePad = design.hasSprockets ? 74 : isSingle ? 58 : 50;
-  const topPad = isSingle ? 58 : 50;
+  const sidePad = design.hasSprockets ? 74 : design.isVintage ? 60 : isSingle ? 58 : 50;
+  const topPad = design.isVintage ? 60 : isSingle ? 58 : 50;
   const gap = cols === 2 ? 20 : 24;
-  const cellWidth = cols === 2 ? 480 : 780;
-  const cellHeight =
-    isPaired && pairStyle === 'duo'
-      ? Math.round((cellWidth * 3) / 4)
-      : Math.round((cellWidth * 3) / 4);
-  const footerHeight = isSingle ? 156 : showDate ? 126 : 102;
 
+  // Match the natural aspect ratio of captured photos so nothing gets cropped or letterboxed
+  const firstSrc = slots.find((s) => s.left || s.right);
+  let singleRatio = 4 / 3;
+  if (firstSrc?.left || firstSrc?.right) {
+    const sample = await loadImage((firstSrc.left || firstSrc.right) as string);
+    if (sample.naturalWidth && sample.naturalHeight) {
+      singleRatio = Math.max(0.65, Math.min(2.0, sample.naturalWidth / sample.naturalHeight));
+    }
+  }
+
+  const cellWidth = cols === 2 ? 520 : useDuoSplit ? 1040 : 780;
+  const cellHeight = useDuoSplit
+    ? Math.round((cellWidth - 8) / 2 / singleRatio)
+    : Math.round(cellWidth / singleRatio);
+
+  const footerHeight = isSingle ? 156 : showDate ? 126 : 102;
   const width = sidePad * 2 + cellWidth * cols + gap * (cols - 1);
   const height = topPad + cellHeight * rows + gap * (rows - 1) + footerHeight;
 
@@ -530,56 +733,55 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
     throw new Error('Could not create photo strip canvas.');
   }
 
-  // Card background
-  ctx.fillStyle = design.bg;
-  ctx.fillRect(0, 0, width, height);
+  drawRoundedCardBackground(ctx, width, height, design);
 
-  // Film sprocket perforations along left and right margins
-  if (design.hasSprockets) {
-    ctx.fillStyle = 'rgba(246, 239, 229, 0.24)';
-    const holeW = 24;
-    const holeH = 18;
-    const step = 44;
-    for (let y = 30; y < height - 30; y += step) {
-      ctx.fillRect(22, y, holeW, holeH);
-      ctx.fillRect(width - 22 - holeW, y, holeW, holeH);
-    }
-  }
-
-  // Draw each cell
+  // Draw each cell using contain-fit so 100% of every shot is preserved
   for (let idx = 0; idx < layoutCount; idx += 1) {
     const col = idx % cols;
     const row = Math.floor(idx / cols);
     const x = sidePad + col * (cellWidth + gap);
     const y = topPad + row * (cellHeight + gap);
 
-    ctx.fillStyle = design.slotBg;
-    ctx.fillRect(x, y, cellWidth, cellHeight);
+    if (design.isBlurAura || design.isDarkMist) {
+      ctx.save();
+      ctx.shadowColor = design.isDarkMist
+        ? 'rgba(255, 240, 224, 0.16)'
+        : 'rgba(130, 108, 120, 0.22)';
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = design.slotBg;
+      ctx.fillRect(x, y, cellWidth, cellHeight);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = design.slotBg;
+      ctx.fillRect(x, y, cellWidth, cellHeight);
+    }
 
     const slot = slots[idx] ?? {};
-    const useDuoSplit = isPaired && pairStyle === 'duo';
 
     if (useDuoSplit) {
-      const halfGap = 4;
+      const halfGap = 8;
       const halfW = (cellWidth - halfGap) / 2;
 
       if (slot.left) {
         const leftImg = await loadImage(slot.left);
-        drawCoverImage(ctx, leftImg, x, y, halfW, cellHeight);
+        drawContainImage(ctx, leftImg, x, y, halfW, cellHeight, design.slotBg);
       }
       if (slot.right) {
         const rightImg = await loadImage(slot.right);
-        drawCoverImage(ctx, rightImg, x + halfW + halfGap, y, halfW, cellHeight);
+        drawContainImage(ctx, rightImg, x + halfW + halfGap, y, halfW, cellHeight, design.slotBg);
       }
-      // Clean thin center seam matching card paper
-      ctx.fillStyle = design.bg;
-      ctx.fillRect(x + halfW, y, halfGap, cellHeight);
     } else {
       const src = slot.left || slot.right;
       if (src) {
         const im = await loadImage(src);
-        drawCoverImage(ctx, im, x, y, cellWidth, cellHeight);
+        drawContainImage(ctx, im, x, y, cellWidth, cellHeight, design.slotBg);
       }
+    }
+
+    if (design.isVintage) {
+      ctx.strokeStyle = 'rgba(104, 78, 52, 0.28)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, cellWidth, cellHeight);
     }
   }
 
@@ -591,10 +793,14 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = design.captionColor;
-  ctx.font = isSingle
-    ? '500 24px "DM Mono", monospace'
-    : '500 21px "DM Mono", monospace';
-  ctx.fillText(spacedCaption, width / 2, showDate ? footerCenterY - 14 : footerCenterY);
+  ctx.font = design.isVintage
+    ? `italic 600 ${isSingle ? 28 : 24}px "Playfair Display", Georgia, serif`
+    : `500 ${isSingle ? 24 : 21}px "DM Mono", monospace`;
+  ctx.fillText(
+    design.isVintage ? cleanCaption : spacedCaption,
+    width / 2,
+    showDate ? footerCenterY - 14 : footerCenterY,
+  );
 
   if (showDate) {
     ctx.fillStyle = design.subColor;

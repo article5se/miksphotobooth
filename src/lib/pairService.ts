@@ -15,7 +15,16 @@ import {
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 export type LayoutCount = 1 | 2 | 3 | 4 | 6 | 8;
-export type DesignId = 'cream' | 'film' | 'terracotta' | 'sage' | 'blush' | 'sky';
+export type DesignId =
+  | 'cream'
+  | 'film'
+  | 'terracotta'
+  | 'sage'
+  | 'blush'
+  | 'sky'
+  | 'vintage'
+  | 'blur'
+  | 'mist';
 export type PairStyle = 'duo' | 'alternate';
 export type SessionStatus = 'invited' | 'active' | 'ended';
 export type MemberRole = 'host' | 'guest';

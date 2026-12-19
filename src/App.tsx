@@ -9,7 +9,13 @@ import {
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { PairPanel } from './components/PairPanel';
 import { PhotoStripPreview } from './components/PhotoStripPreview';
-import { auth, googleProvider } from './lib/firebase';
+import {
+  auth,
+  ensureAuthPersistence,
+  formatAuthErrorMessage,
+  googleProvider,
+  popupResolver,
+} from './lib/firebase';
 import {
   acceptPairInvite,
   type BoothConfig,
@@ -48,6 +54,9 @@ import {
 
 const DESIGN_SWATCH_BG: Record<DesignId, string> = {
   cream: 'bg-[#fffdf9] border-[#d6cbc0]',
+  vintage: 'vintage-paper-bg border-[#bfa684]',
+  blur: 'blur-aura-bg border-[#d9ced6]',
+  mist: 'darkroom-mist-bg border-[#3b3634]',
   film: 'bg-[#1f1c19] border-[#1f1c19]',
   terracotta: 'bg-[#d96d45] border-[#b85430]',
   sage: 'bg-[#7d9276] border-[#64795d]',
@@ -59,11 +68,14 @@ const FILTER_SWATCH_BG: Record<FilterKey, string> = {
   normal: 'bg-[#d6cdc2]',
   warm: 'bg-[#d8a679]',
   golden: 'bg-[#dfa055]',
+  vintage: 'bg-[#b59978]',
+  'vintage-sepia': 'bg-[#8f7052]',
+  'dreamy-blur': 'bg-[#e8dde5]',
+  'film-blur': 'bg-[#d4c1ae]',
   rosy: 'bg-[#dfb1b4]',
   soft: 'bg-[#e8e0d8]',
   fade: 'bg-[#c8bfb5]',
   mint: 'bg-[#a9c7bf]',
-  vintage: 'bg-[#b59978]',
   mono: 'bg-[#8f8b87]',
   noir: 'bg-[#383431]',
 };
@@ -382,18 +394,21 @@ export default function App() {
     setAuthBusy(true);
     setAuthError('');
     try {
-      const result = await signInWithPopup(auth, googleProvider);
-      await syncSignedInUser(result.user);
-      setStatus('Signed in with Gmail! Search your friend’s Gmail above to pair up.');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
-        setAuthError('');
-      } else if (msg.includes('popup-blocked')) {
-        setAuthError('Please allow pop-ups in your browser to sign in with Gmail.');
-      } else {
-        setAuthError('Could not sign in with Gmail. Please try again.');
+      await ensureAuthPersistence();
+      const result = await signInWithPopup(auth, googleProvider, popupResolver);
+
+      // Keep login successful even if profile directory sync runs into a temporary issue
+      try {
+        await syncSignedInUser(result.user);
+        setStatus('Signed in with Gmail! Search your friend’s Gmail above to pair up.');
+      } catch (syncErr) {
+        console.error('Profile sync error after sign-in:', syncErr);
+        setStatus('Signed in with Gmail! (Note: profile directory sync had a hiccup.)');
       }
+    } catch (err) {
+      console.error('Google Sign-In error:', err);
+      const friendly = formatAuthErrorMessage(err);
+      setAuthError(friendly);
     } finally {
       setAuthBusy(false);
     }
@@ -914,7 +929,7 @@ export default function App() {
               autoPlay
               playsInline
               muted
-              className={`h-full w-full object-cover ${activeFilter.className} ${
+              className={`h-full w-full object-contain ${activeFilter.className} ${
                 cameraReady ? 'block' : 'hidden'
               } ${mirror ? '-scale-x-100' : ''}`}
             />

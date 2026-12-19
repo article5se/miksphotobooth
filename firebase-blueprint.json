@@ -114,7 +114,7 @@
         },
         "designId": {
           "type": "string",
-          "enum": ["cream", "film", "terracotta", "sage", "blush", "sky"]
+          "enum": ["cream", "film", "terracotta", "sage", "blush", "sky", "vintage", "blur", "mist"]
         },
         "pairStyle": {
           "type": "string",
