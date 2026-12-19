@@ -23,12 +23,64 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'mikodelimamempin@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidEmailHash(hash) {
       return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]+$');
+    }
+
+    function isImpersonatingAdmin(name) {
+      return name is string && (
+        name.lower().matches('.*a[\\s:._\\-]*d[\\s:._\\-]*m[\\s:._\\-]*[i1l|!][\\s:._\\-]*n.*')
+        || name.lower().matches('^[\\s:._\\-]*m[\\s:._\\-]*[i1l|!][\\s:._\\-]*k[\\s:._\\-]*s[\\s:._\\-]*$')
+        || name.lower().matches('^[\\s:._\\-]*[o0][\\s:._\\-]*w[\\s:._\\-]*n[\\s:._\\-]*[e3][\\s:._\\-]*r[\\s:._\\-]*$')
+        || name.lower().matches('^[\\s:._\\-]*m[\\s:._\\-]*[o0][\\s:._\\-]*d[\\s:._\\-]*[e3][\\s:._\\-]*r[\\s:._\\-]*[a4@][\\s:._\\-]*t[\\s:._\\-]*[o0][\\s:._\\-]*r[\\s:._\\-]*$')
+        || name.lower().matches('.*m[\\s:._\\-]*[i1l|!][\\s:._\\-]*k.*(owner|mod|staff).*')
+      );
+    }
+
+    function isValidHallSettings(data) {
+      return data.keys().hasAll(['chatOpen', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['chatOpen', 'updatedByUid', 'updatedAt'])
+        && data.chatOpen is bool
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['title', 'message', 'severity', 'active', 'authorUid', 'authorName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'message', 'severity', 'active', 'authorUid', 'authorName', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 320
+        && data.severity is string && data.severity in ['info', 'important', 'event']
+        && data.active is bool
+        && data.authorUid is string && data.authorUid == request.auth.uid && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName == 'Admin:Miks'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidChatHallMessage(data) {
+      return data.keys().hasAll(['authorUid', 'senderName', 'senderColor', 'isAdmin', 'text', 'imageData', 'visibility', 'createdAt'])
+        && data.keys().hasOnly(['authorUid', 'senderName', 'senderColor', 'isAdmin', 'text', 'imageData', 'visibility', 'createdAt'])
+        && data.authorUid is string && data.authorUid == request.auth.uid && isValidId(data.authorUid)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 32
+        && data.senderColor is string && data.senderColor.size() == 7 && data.senderColor.matches('^#[0-9a-fA-F]{6}$')
+        && data.isAdmin is bool
+        && data.text is string && data.text.size() <= 500
+        && data.imageData is string && data.imageData.size() <= 160000
+        && (data.imageData.size() == 0 || data.imageData.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$'))
+        && (data.text.size() > 0 || data.imageData.size() >= 20)
+        && data.visibility is string && data.visibility == 'public'
+        && data.createdAt is timestamp && data.createdAt == request.time;
     }
 
     // ---- Validation Blueprints ----
@@ -283,6 +335,69 @@ service cloud.firestore {
           && isSessionMember(get(/databases/$(database)/documents/pairSessions/$(sessionId)).data)
           && existing().authorUid == request.auth.uid;
       }
+    }
+
+    // ---- Hall Settings (Admin:Miks controls whether Chat Hall is open) ----
+    match /hallSettings/{settingId} {
+      allow get: if settingId == 'main';
+      allow list: if false;
+      allow create: if isAdmin()
+        && settingId == 'main'
+        && isValidHallSettings(incoming());
+      allow update: if isAdmin()
+        && settingId == 'main'
+        && isValidHallSettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['chatOpen', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ---- Global Broadcast Announcements (Admin:Miks only writes; public reads active) ----
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId)
+        && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().authorUid == existing().authorUid
+        && incoming().authorName == existing().authorName
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'severity', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(announcementId);
+    }
+
+    // ---- Shared Chat Hall (text + compressed JPEG images; Admin:Miks impersonation blocked) ----
+    match /chatHallMessages/{messageId} {
+      allow get: if isValidId(messageId)
+        && (existing().visibility == 'public' || isAdmin());
+      allow list: if resource.data.visibility == 'public' || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(messageId)
+        && isValidChatHallMessage(incoming())
+        && (
+          (
+            isAdmin()
+            && incoming().isAdmin == true
+            && incoming().senderName == 'Admin:Miks'
+            && incoming().senderColor == '#dc2626'
+          )
+          || (
+            incoming().isAdmin == false
+            && !isImpersonatingAdmin(incoming().senderName)
+            && (
+              !exists(/databases/$(database)/documents/hallSettings/main)
+              || get(/databases/$(database)/documents/hallSettings/main).data.chatOpen == true
+            )
+          )
+        );
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(messageId)
+        && (isAdmin() || existing().authorUid == request.auth.uid);
     }
   }
 }

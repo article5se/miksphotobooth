@@ -13,8 +13,12 @@ import {
   Images,
   LogOut,
   Maximize2,
+  MessageSquare,
   Move,
+  RectangleHorizontal,
+  RectangleVertical,
   RotateCcw,
+  Shield,
   Sun,
   SwitchCamera,
   Trash2,
@@ -22,11 +26,24 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import { AdminHallModal } from './components/AdminHallModal';
 import { AuthModal } from './components/AuthModal';
+import { BroadcastBanner } from './components/BroadcastBanner';
+import { ChatHallModal } from './components/ChatHallModal';
 import { ChatRoom } from './components/ChatRoom';
+import { FrameAdjustModal } from './components/FrameAdjustModal';
 import { GalleryDrawer } from './components/GalleryDrawer';
 import { PairPanel } from './components/PairPanel';
 import { PhotoStripPreview } from './components/PhotoStripPreview';
+import {
+  isVerifiedAdminUser,
+  signOutHall,
+  subscribeAnnouncements,
+  subscribeChatHall,
+  subscribeHallSettings,
+} from './lib/communityService';
+import { auth } from './lib/firebase';
 import {
   deleteFromGallery,
   getActiveAccount,
@@ -57,6 +74,8 @@ import {
 } from './lib/photoBooth';
 import { playChatPing, playCountdownBeep, playShutterClick } from './lib/sound';
 import {
+  ADMIN_COLOR,
+  ADMIN_DISPLAY_NAME,
   clampPhotoPosition,
   DEFAULT_PHOTO_POSITION,
   type BoothConfig,
@@ -64,10 +83,14 @@ import {
   type CornerStyle,
   type CropMode,
   type DesignId,
+  type HallAnnouncement,
+  type HallChatMessage,
   type LayoutCount,
   type LightMode,
+  isReservedAdminName,
   makeSafeId,
   type MemberRole,
+  type Orientation,
   type PairStyle,
   type PartnerLook,
   type PhotoPosition,
@@ -138,6 +161,8 @@ const LIGHT_OVERLAY_CLASS: Record<LightMode, string> = {
 };
 
 const NAME_STORAGE_KEY = 'miksphotobooth_nickname';
+const DISMISSED_BROADCAST_KEY = 'miksphotobooth_dismissed_broadcast_v1';
+const SEEN_BROADCAST_KEY = 'miksphotobooth_seen_broadcast_v1';
 const TIMER_OPTIONS: TimerSeconds[] = [3, 5, 10];
 
 function wait(ms: number): Promise<void> {
@@ -218,10 +243,29 @@ export default function App() {
   // Account & Gallery state (device-local — works on any free hosting site)
   const [account, setAccount] = useState<UserAccount | null>(() => getActiveAccount());
   const [authModalMode, setAuthModalMode] = useState<'login' | 'signup' | null>(null);
+  const [authModalSection, setAuthModalSection] = useState<'local' | 'hall'>('local');
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [galleryItems, setGalleryItems] = useState<SavedStrip[]>(() =>
     readGallery(getActiveAccount()?.id ?? null),
   );
+
+  // Firebase Community Chat Hall & Admin Hall state
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [, setAuthRefreshTick] = useState(0);
+  const isVerifiedAdmin = isVerifiedAdminUser(firebaseUser);
+  const [chatHallOpen, setChatHallOpen] = useState(false);
+  const [adminHallOpen, setAdminHallOpen] = useState(false);
+  const [hallChatEnabled, setHallChatEnabled] = useState(true);
+  const [announcements, setAnnouncements] = useState<HallAnnouncement[]>([]);
+  const [hallMessages, setHallMessages] = useState<HallChatMessage[]>([]);
+  const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(DISMISSED_BROADCAST_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
 
   // Room pairing state
   const [initialJoinCode] = useState(() => readRoomCodeFromUrl());
@@ -296,6 +340,7 @@ export default function App() {
   const [designId, setDesignId] = useState<DesignId>('cream');
   const [stickerId, setStickerId] = useState<StickerId>('none');
   const [cropMode, setCropMode] = useState<CropMode>('contain');
+  const [orientation, setOrientation] = useState<Orientation>('landscape');
   const [cornerStyle, setCornerStyle] = useState<CornerStyle>('sharp');
   const [pairStyle, setPairStyle] = useState<PairStyle>('duo');
   const [caption, setCaption] = useState('MIKSPHOTOBOOTH ✳');
@@ -306,11 +351,12 @@ export default function App() {
   const [pendingSoloShot, setPendingSoloShot] = useState<string | null>(null);
   const [retakingSlot, setRetakingSlot] = useState<number | null>(null);
 
-  // Grid position editing state (swap/move slots + zoom/pan framing inside each cell)
+  // Grid position editing state (swap/move slots + direct drag/pinch frame modal)
   const [slotPositions, setSlotPositions] = useState<Record<string, PhotoPosition>>({});
   const [editingGrid, setEditingGrid] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<number | null>(null);
   const [selectedDuoSide, setSelectedDuoSide] = useState<'L' | 'R'>('L');
+  const [adjustingSlot, setAdjustingSlot] = useState<number | null>(null);
 
   // Session feedback state
   const [busy, setBusy] = useState(false);
@@ -419,14 +465,98 @@ export default function App() {
     return { filter: base === 'none' ? `brightness(${factor})` : `${base} brightness(${factor})` };
   }, [partnerActiveFilter.css, partnerLook.brightnessBoost]);
 
-  const handleChangeMyName = useCallback((value: string) => {
-    setMyName(value);
+  // Subscribe to Firebase Auth state for Chat Hall & Admin:Miks verification
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Subscribe to Hall Settings (open/closed state)
+  useEffect(() => {
+    const unsub = subscribeHallSettings((settings) => {
+      setHallChatEnabled(settings.chatOpen);
+    });
+    return unsub;
+  }, []);
+
+  // Subscribe to live Admin Hall broadcast announcements across every device
+  useEffect(() => {
+    if (!authReady) return;
+    const unsub = subscribeAnnouncements(isVerifiedAdmin, (items) => {
+      setAnnouncements(items);
+      const newestActive = items.find((a) => a.active);
+      if (newestActive) {
+        try {
+          const prevSeen = window.localStorage.getItem(SEEN_BROADCAST_KEY);
+          if (prevSeen !== newestActive.id) {
+            window.localStorage.setItem(SEEN_BROADCAST_KEY, newestActive.id);
+            if (soundEnabledRef.current) {
+              playChatPing();
+            }
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
+    });
+    return unsub;
+  }, [authReady, isVerifiedAdmin]);
+
+  // Subscribe to Chat Hall messages when Chat Hall is open
+  useEffect(() => {
+    if (!chatHallOpen) return;
+    const unsub = subscribeChatHall((items) => {
+      setHallMessages(items);
+    });
+    return unsub;
+  }, [chatHallOpen]);
+
+  const activeBroadcast = useMemo(() => {
+    const live = announcements.find((a) => a.active);
+    if (!live || live.id === dismissedBroadcastId) return null;
+    return live;
+  }, [announcements, dismissedBroadcastId]);
+
+  const handleDismissBroadcast = useCallback(() => {
+    const live = announcements.find((a) => a.active);
+    if (!live) return;
+    setDismissedBroadcastId(live.id);
     try {
-      window.localStorage.setItem(NAME_STORAGE_KEY, value);
+      window.localStorage.setItem(DISMISSED_BROADCAST_KEY, live.id);
     } catch {
       // ignore storage errors
     }
+  }, [announcements]);
+
+  const handleHallAuthSuccess = useCallback((isAdmin: boolean, emailVerified: boolean) => {
+    if (isAdmin) {
+      setMyName(ADMIN_DISPLAY_NAME);
+      setStatus(`Signed in as verified ${ADMIN_DISPLAY_NAME}! Admin Hall is unlocked.`);
+    } else if (!emailVerified) {
+      setStatus('Account ready! Check your email inbox to verify your address before posting in Chat Hall.');
+    } else {
+      setStatus('Signed in for Chat Hall!');
+    }
   }, []);
+
+  const handleChangeMyName = useCallback(
+    (value: string) => {
+      if (!isVerifiedAdmin && isReservedAdminName(value)) {
+        setStatus('The name Admin:Miks is reserved exclusively for the verified booth owner.');
+        return;
+      }
+      setMyName(value);
+      try {
+        window.localStorage.setItem(NAME_STORAGE_KEY, value);
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [isVerifiedAdmin],
+  );
 
   const handleAuthSuccess = useCallback((user: UserAccount, mode: 'login' | 'signup') => {
     setAccount(user);
@@ -442,10 +572,14 @@ export default function App() {
 
   const handleLogOut = useCallback(() => {
     logOutAccount();
+    if (firebaseUser) {
+      void signOutHall();
+    }
     setAccount(null);
+    setAdminHallOpen(false);
     setGalleryItems(readGallery(null));
     setStatus('Logged out. Your local keepsakes remain safely stored on this device.');
-  }, []);
+  }, [firebaseUser]);
 
   const handleCycleLight = useCallback(() => {
     setLightMode((prev) => {
@@ -466,11 +600,12 @@ export default function App() {
       pairStyle,
       stickerId,
       cropMode,
+      orientation,
       cornerStyle,
       caption: sanitizeCaption(caption),
       showDate,
     }),
-    [layoutCount, designId, pairStyle, stickerId, cropMode, cornerStyle, caption, showDate],
+    [layoutCount, designId, pairStyle, stickerId, cropMode, orientation, cornerStyle, caption, showDate],
   );
 
   const applyRemoteConfig = useCallback((cfg: BoothConfig) => {
@@ -479,6 +614,7 @@ export default function App() {
     setPairStyle(cfg.pairStyle);
     setStickerId(cfg.stickerId ?? 'none');
     setCropMode(cfg.cropMode ?? 'contain');
+    setOrientation(cfg.orientation === 'portrait' ? 'portrait' : 'landscape');
     setCornerStyle(cfg.cornerStyle ?? 'sharp');
     setCaption(sanitizeCaption(cfg.caption));
     setShowDate(Boolean(cfg.showDate));
@@ -1132,6 +1268,14 @@ export default function App() {
     [broadcastConfig],
   );
 
+  const handleSelectOrientation = useCallback(
+    (nextOrientation: Orientation) => {
+      setOrientation(nextOrientation);
+      broadcastConfig({ orientation: nextOrientation });
+    },
+    [broadcastConfig],
+  );
+
   const handleSelectCornerStyle = useCallback(
     (nextStyle: CornerStyle) => {
       setCornerStyle(nextStyle);
@@ -1581,11 +1725,11 @@ export default function App() {
     (slotIndex: number) => {
       if (selectedSlot === null) {
         setSelectedSlot(slotIndex);
-        setStatus(`Slot ${slotIndex + 1} selected — adjust zoom/position below, or tap another slot to swap.`);
+        setStatus(`Slot ${slotIndex + 1} selected — tap "Move & Zoom" to edit framing, or tap another slot to swap.`);
         return;
       }
       if (selectedSlot === slotIndex) {
-        setSelectedSlot(null);
+        setAdjustingSlot(slotIndex);
         return;
       }
       handleSwapSlots(selectedSlot, slotIndex);
@@ -1593,16 +1737,13 @@ export default function App() {
     [handleSwapSlots, selectedSlot],
   );
 
-  const handleUpdateSlotPosition = useCallback(
-    (posKey: string, patch: Partial<PhotoPosition>) => {
-      setSlotPositions((prev) => {
-        const current = prev[posKey] ?? DEFAULT_PHOTO_POSITION;
-        const nextPos = clampPhotoPosition({ ...current, ...patch });
-        if (isPaired) {
-          roomClientRef.current?.sendSlotPosition(posKey, nextPos);
-        }
-        return { ...prev, [posKey]: nextPos };
-      });
+  const handleSetSlotPosition = useCallback(
+    (posKey: string, nextPos: PhotoPosition) => {
+      const clamped = clampPhotoPosition(nextPos);
+      setSlotPositions((prev) => ({ ...prev, [posKey]: clamped }));
+      if (isPaired) {
+        roomClientRef.current?.sendSlotPosition(posKey, clamped);
+      }
     },
     [isPaired],
   );
@@ -1658,6 +1799,7 @@ export default function App() {
         return next;
       });
       setSelectedSlot(null);
+      setAdjustingSlot(null);
       setStatus(`Cleared Slot ${slotIndex + 1}.`);
     },
     [isPaired, pairStyle],
@@ -1674,6 +1816,7 @@ export default function App() {
         designId,
         stickerId,
         cropMode,
+        orientation,
         cornerStyle,
         caption,
         showDate,
@@ -1681,7 +1824,7 @@ export default function App() {
         pairStyle,
       });
       const slug = isPaired ? 'duo' : `${layoutCount}-shot`;
-      triggerBlobDownload(blob, `miksphotobooth-${slug}-${designId}.jpg`);
+      triggerBlobDownload(blob, `miksphotobooth-${slug}-${orientation}-${designId}.jpg`);
 
       try {
         const thumbnail = await generateStripThumbnail(blob, 360);
@@ -1717,6 +1860,7 @@ export default function App() {
     filledCount,
     isPaired,
     layoutCount,
+    orientation,
     pairStyle,
     showDate,
     slotPositions,
@@ -1734,6 +1878,7 @@ export default function App() {
         designId,
         stickerId,
         cropMode,
+        orientation,
         cornerStyle,
         caption,
         showDate,
@@ -1763,6 +1908,7 @@ export default function App() {
     filledCount,
     isPaired,
     layoutCount,
+    orientation,
     pairStyle,
     showDate,
     slotPositions,
@@ -1925,7 +2071,7 @@ export default function App() {
             </span>
           </a>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={handleCycleLight}
@@ -1942,11 +2088,31 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setChatHallOpen(true)}
+              className="flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2.5 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
+            >
+              <MessageSquare size={13} className="text-accent" />
+              <span className="hidden sm:inline">Chat Hall</span>
+            </button>
+
+            {isVerifiedAdmin && (
+              <button
+                type="button"
+                onClick={() => setAdminHallOpen(true)}
+                className="flex cursor-pointer items-center gap-1.5 rounded-[5px] border-0 bg-[#dc2626] px-2.5 py-1.5 font-mono text-[10px] font-bold tracking-[0.5px] text-white transition-colors hover:bg-[#b91c1c]"
+              >
+                <Shield size={12} />
+                <span>Admin Hall</span>
+              </button>
+            )}
+
+            <button
+              type="button"
               onClick={() => setGalleryOpen(true)}
-              className="flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-line bg-surface px-3 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
+              className="flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2.5 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
             >
               <Images size={13} className="text-accent" />
-              <span>Gallery</span>
+              <span className="hidden sm:inline">Gallery</span>
               {galleryItems.length > 0 && (
                 <span className="rounded bg-mat px-1.5 py-0.5 font-mono text-[9px] text-ink">
                   {galleryItems.length}
@@ -1954,7 +2120,23 @@ export default function App() {
               )}
             </button>
 
-            {account ? (
+            {isVerifiedAdmin ? (
+              <div className="flex items-center gap-1.5 rounded-[5px] border border-[#dc2626]/40 bg-[#fef2f2] py-1 pr-2 pl-1.5">
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#dc2626] font-mono text-[10px] font-bold text-white">
+                  <Shield size={11} />
+                </span>
+                <span className="text-[11px] font-bold text-[#dc2626]">{ADMIN_DISPLAY_NAME}</span>
+                <button
+                  type="button"
+                  onClick={handleLogOut}
+                  title="Log out"
+                  aria-label="Log out"
+                  className="flex cursor-pointer items-center border-0 bg-transparent p-1 text-[#991b1b] hover:text-[#7f1d1d]"
+                >
+                  <LogOut size={13} />
+                </button>
+              </div>
+            ) : account ? (
               <div className="flex items-center gap-2 rounded-[5px] border border-line bg-surface py-1 pr-2 pl-1.5">
                 <span
                   className={`flex h-6 w-6 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-white ${
@@ -1980,14 +2162,20 @@ export default function App() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setAuthModalMode('login')}
+                  onClick={() => {
+                    setAuthModalSection('local');
+                    setAuthModalMode('login');
+                  }}
                   className="cursor-pointer rounded-[5px] border border-line bg-surface px-3 py-1.5 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
                 >
                   Log in
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAuthModalMode('signup')}
+                  onClick={() => {
+                    setAuthModalSection('local');
+                    setAuthModalMode('signup');
+                  }}
                   className="flex cursor-pointer items-center gap-1 rounded-[5px] border-0 bg-ink px-3 py-1.5 font-sans text-[11px] font-semibold text-white transition-colors hover:bg-accent"
                 >
                   <UserIcon size={12} />
@@ -1997,6 +2185,17 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {/* Global Broadcast Banner from Admin:Miks */}
+        {activeBroadcast && (
+          <div className="mt-3">
+            <BroadcastBanner
+              announcement={activeBroadcast}
+              onDismiss={handleDismissBroadcast}
+              onOpenChatHall={() => setChatHallOpen(true)}
+            />
+          </div>
+        )}
 
         {/* Hero Intro */}
         <section className="pt-[24px] pb-[18px] md:pt-[28px] md:pb-[20px]">
@@ -2017,7 +2216,7 @@ export default function App() {
           roomState={roomState}
           roomCode={roomCode}
           initialJoinCode={initialJoinCode}
-          myName={account?.displayName || myName}
+          myName={isVerifiedAdmin ? ADMIN_DISPLAY_NAME : account?.displayName || myName}
           onChangeMyName={handleChangeMyName}
           partnerName={partnerName}
           partnerCameraReady={partnerCameraReady}
@@ -2545,36 +2744,70 @@ export default function App() {
                   })}
                 </div>
 
-                {/* No crop / Smart face-safe crop */}
-                <div className="flex items-center rounded-[4px] border border-line bg-paper p-0.5">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleSelectCropMode('contain')}
-                    title="Keep full uncropped shot"
-                    className={`flex cursor-pointer items-center gap-1 rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
-                      cropMode === 'contain'
-                        ? 'bg-ink text-white'
-                        : 'bg-transparent text-muted hover:text-ink'
-                    }`}
-                  >
-                    <Maximize2 size={9} />
-                    Full
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleSelectCropMode('crop')}
-                    title="Face-safe smart crop"
-                    className={`flex cursor-pointer items-center gap-1 rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
-                      cropMode === 'crop'
-                        ? 'bg-ink text-white'
-                        : 'bg-transparent text-muted hover:text-ink'
-                    }`}
-                  >
-                    <Crop size={9} />
-                    Crop
-                  </button>
+                <div className="flex items-center gap-1.5">
+                  {/* Orientation: Landscape / Portrait */}
+                  <div className="flex items-center rounded-[4px] border border-line bg-paper p-0.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSelectOrientation('landscape')}
+                      title="Landscape frame (4:3)"
+                      className={`flex cursor-pointer items-center gap-1 rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
+                        orientation === 'landscape'
+                          ? 'bg-ink text-white'
+                          : 'bg-transparent text-muted hover:text-ink'
+                      }`}
+                    >
+                      <RectangleHorizontal size={10} />
+                      Land
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSelectOrientation('portrait')}
+                      title="Portrait frame (3:4)"
+                      className={`flex cursor-pointer items-center gap-1 rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
+                        orientation === 'portrait'
+                          ? 'bg-ink text-white'
+                          : 'bg-transparent text-muted hover:text-ink'
+                      }`}
+                    >
+                      <RectangleVertical size={10} />
+                      Port
+                    </button>
+                  </div>
+
+                  {/* No crop / Smart face-safe crop */}
+                  <div className="flex items-center rounded-[4px] border border-line bg-paper p-0.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSelectCropMode('contain')}
+                      title="Keep full uncropped shot"
+                      className={`flex cursor-pointer items-center gap-1 rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
+                        cropMode === 'contain'
+                          ? 'bg-ink text-white'
+                          : 'bg-transparent text-muted hover:text-ink'
+                      }`}
+                    >
+                      <Maximize2 size={9} />
+                      Full
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSelectCropMode('crop')}
+                      title="Face-safe smart crop"
+                      className={`flex cursor-pointer items-center gap-1 rounded-[3px] border-0 px-1.5 py-0.5 font-sans text-[10px] font-medium transition-colors ${
+                        cropMode === 'crop'
+                          ? 'bg-ink text-white'
+                          : 'bg-transparent text-muted hover:text-ink'
+                      }`}
+                    >
+                      <Crop size={9} />
+                      Crop
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -2674,6 +2907,7 @@ export default function App() {
                 designId={designId}
                 stickerId={stickerId}
                 cropMode={cropMode}
+                orientation={orientation}
                 cornerStyle={cornerStyle}
                 caption={caption}
                 showDate={showDate}
@@ -2694,12 +2928,12 @@ export default function App() {
               />
             </div>
 
-            {/* Edit Photo Position Panel (swap slots + zoom/pan framing inside the cell) */}
+            {/* Edit Photo Position Panel — direct drag/pinch editor (zero range sliders) */}
             {editingGrid && !canChooseSlot && (
               <div className="mb-[10px] flex flex-col gap-2 rounded-[7px] border border-accent/60 bg-accent/6 px-3 py-2.5">
                 {selectedSlot === null ? (
                   <p className="m-0 text-center font-mono text-[9px] tracking-[0.7px] text-accent">
-                    DRAG TO SWAP SLOTS · OR TAP A PHOTO TO ADJUST ZOOM &amp; POSITION
+                    DRAG TO SWAP SLOTS · TAP A PHOTO TO MOVE, ZOOM OR DELETE
                   </p>
                 ) : (
                   (() => {
@@ -2707,7 +2941,6 @@ export default function App() {
                     const activePosKey = isDuoSplit
                       ? `${selectedSlot}-${selectedDuoSide}`
                       : `${selectedSlot}`;
-                    const currentPos = slotPositions[activePosKey] ?? DEFAULT_PHOTO_POSITION;
                     const hasPhoto = Boolean(slotObj.left || slotObj.right);
                     return (
                       <>
@@ -2743,12 +2976,22 @@ export default function App() {
                               </div>
                             )}
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {hasPhoto && (
+                              <button
+                                type="button"
+                                onClick={() => setAdjustingSlot(selectedSlot)}
+                                className="flex cursor-pointer items-center gap-1 rounded-[4px] border-0 bg-accent px-2.5 py-1 font-sans text-[10px] font-semibold text-white hover:bg-accent-hover"
+                              >
+                                <Move size={10} />
+                                Move &amp; zoom
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleResetSlotPosition(activePosKey)}
                               title="Reset framing"
-                              className="flex cursor-pointer items-center gap-1 rounded-[4px] border border-line bg-surface px-2 py-0.5 font-sans text-[10px] text-ink hover:border-accent"
+                              className="flex cursor-pointer items-center gap-1 rounded-[4px] border border-line bg-surface px-2 py-1 font-sans text-[10px] text-ink hover:border-accent"
                             >
                               <RotateCcw size={10} />
                               Reset
@@ -2758,7 +3001,7 @@ export default function App() {
                                 type="button"
                                 onClick={() => handleClearSingleSlot(selectedSlot)}
                                 title="Remove photo from this slot"
-                                className="flex cursor-pointer items-center gap-1 rounded-[4px] border border-line bg-surface px-2 py-0.5 font-sans text-[10px] text-[#b4482a] hover:border-[#b4482a]"
+                                className="flex cursor-pointer items-center gap-1 rounded-[4px] border border-line bg-surface px-2 py-1 font-sans text-[10px] text-[#b4482a] hover:border-[#b4482a]"
                               >
                                 <Trash2 size={10} />
                                 Remove
@@ -2766,70 +3009,8 @@ export default function App() {
                             )}
                           </div>
                         </div>
-
-                        {hasPhoto && (
-                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                            <label className="flex items-center gap-1.5 font-mono text-[9px] text-muted">
-                              <span className="w-[34px]">ZOOM</span>
-                              <input
-                                type="range"
-                                min={1}
-                                max={2.2}
-                                step={0.05}
-                                value={currentPos.zoom}
-                                onChange={(e) =>
-                                  handleUpdateSlotPosition(activePosKey, {
-                                    zoom: Number(e.target.value),
-                                  })
-                                }
-                                className="h-1 flex-1 cursor-pointer accent-accent"
-                              />
-                              <span className="w-[28px] text-right text-ink">
-                                {currentPos.zoom.toFixed(1)}x
-                              </span>
-                            </label>
-                            <label className="flex items-center gap-1.5 font-mono text-[9px] text-muted">
-                              <span className="w-[22px]">L/R</span>
-                              <input
-                                type="range"
-                                min={-45}
-                                max={45}
-                                step={1}
-                                value={currentPos.offsetX}
-                                onChange={(e) =>
-                                  handleUpdateSlotPosition(activePosKey, {
-                                    offsetX: Number(e.target.value),
-                                  })
-                                }
-                                className="h-1 flex-1 cursor-pointer accent-accent"
-                              />
-                              <span className="w-[28px] text-right text-ink">
-                                {currentPos.offsetX}%
-                              </span>
-                            </label>
-                            <label className="flex items-center gap-1.5 font-mono text-[9px] text-muted">
-                              <span className="w-[22px]">U/D</span>
-                              <input
-                                type="range"
-                                min={-45}
-                                max={45}
-                                step={1}
-                                value={currentPos.offsetY}
-                                onChange={(e) =>
-                                  handleUpdateSlotPosition(activePosKey, {
-                                    offsetY: Number(e.target.value),
-                                  })
-                                }
-                                className="h-1 flex-1 cursor-pointer accent-accent"
-                              />
-                              <span className="w-[28px] text-right text-ink">
-                                {currentPos.offsetY}%
-                              </span>
-                            </label>
-                          </div>
-                        )}
                         <p className="m-0 text-center text-[9px] text-muted">
-                          Tap another slot (or drag) to swap positions in the grid.
+                          Tap <strong>Move &amp; zoom</strong> (or tap this slot again) to drag the photo around directly. Tap another slot to swap.
                         </p>
                       </>
                     );
@@ -2914,11 +3095,78 @@ export default function App() {
           <span>✳ &nbsp; SMILE, YOU&apos;RE HERE</span>
         </footer>
 
+        {adjustingSlot !== null && (
+          <FrameAdjustModal
+            slotIndex={adjustingSlot}
+            srcLeft={displaySlots[adjustingSlot]?.left}
+            srcRight={displaySlots[adjustingSlot]?.right}
+            isDuoSplit={isDuoSplit}
+            activeSide={selectedDuoSide}
+            onChangeSide={setSelectedDuoSide}
+            leftLabel={myRole === 'host' ? 'You' : partnerName}
+            rightLabel={myRole === 'host' ? partnerName : 'You'}
+            orientation={orientation}
+            cropMode={cropMode}
+            positions={slotPositions}
+            onChangePosition={handleSetSlotPosition}
+            onResetPosition={handleResetSlotPosition}
+            onRemoveSlot={handleClearSingleSlot}
+            onClose={() => setAdjustingSlot(null)}
+          />
+        )}
+
+        {chatHallOpen && (
+          <ChatHallModal
+            messages={hallMessages}
+            chatOpen={hallChatEnabled}
+            firebaseUser={firebaseUser}
+            isAdmin={isVerifiedAdmin}
+            defaultSenderName={
+              isVerifiedAdmin
+                ? ADMIN_DISPLAY_NAME
+                : account?.displayName || myName || firebaseUser?.displayName || 'Friend'
+            }
+            defaultSenderColor={isVerifiedAdmin ? ADMIN_COLOR : account?.avatarColor || '#d96d45'}
+            onOpenHallSignIn={() => {
+              setChatHallOpen(false);
+              setAuthModalSection('hall');
+              setAuthModalMode('login');
+            }}
+            onUserReloaded={(u) => {
+              setFirebaseUser(u);
+              setAuthRefreshTick((t) => t + 1);
+            }}
+            onOpenAdminHall={
+              isVerifiedAdmin
+                ? () => {
+                    setChatHallOpen(false);
+                    setAdminHallOpen(true);
+                  }
+                : undefined
+            }
+            onClose={() => setChatHallOpen(false)}
+          />
+        )}
+
+        {adminHallOpen && isVerifiedAdmin && (
+          <AdminHallModal
+            announcements={announcements}
+            chatOpen={hallChatEnabled}
+            onOpenChatHall={() => {
+              setAdminHallOpen(false);
+              setChatHallOpen(true);
+            }}
+            onClose={() => setAdminHallOpen(false)}
+          />
+        )}
+
         {authModalMode && (
           <AuthModal
             initialMode={authModalMode}
+            initialSection={authModalSection}
             onClose={() => setAuthModalMode(null)}
             onSuccess={handleAuthSuccess}
+            onHallAuthSuccess={handleHallAuthSuccess}
           />
         )}
 

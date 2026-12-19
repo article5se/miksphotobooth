@@ -4,6 +4,7 @@ import {
   DEFAULT_PHOTO_POSITION,
   type DesignId,
   type LayoutCount,
+  type Orientation,
   type PairStyle,
   type PhotoPosition,
   type StickerId,
@@ -834,6 +835,7 @@ export interface GenerateStripOptions {
   designId: DesignId;
   stickerId?: StickerId;
   cropMode?: CropMode;
+  orientation?: Orientation;
   cornerStyle?: CornerStyle;
   caption: string;
   showDate: boolean;
@@ -1008,6 +1010,7 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
     designId,
     stickerId = 'none',
     cropMode = 'contain',
+    orientation = 'landscape',
     cornerStyle = 'sharp',
     caption,
     showDate,
@@ -1042,19 +1045,21 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
         : 50;
   const gap = cols === 2 ? 20 : 24;
 
-  // Determine cell aspect ratio: 4:3 in crop mode, or natural sample ratio in no-crop mode
-  let singleRatio = 4 / 3;
-  if (cropMode === 'contain') {
-    const firstSrc = slots.find((s) => s.left || s.right);
-    if (firstSrc?.left || firstSrc?.right) {
-      const sample = await loadImage((firstSrc.left || firstSrc.right) as string);
-      if (sample.naturalWidth && sample.naturalHeight) {
-        singleRatio = Math.max(0.65, Math.min(2.0, sample.naturalWidth / sample.naturalHeight));
-      }
-    }
-  }
+  // Frame aspect ratio respects Portrait (3:4) vs Landscape (4:3)
+  const singleRatio = orientation === 'portrait' ? 3 / 4 : 4 / 3;
 
-  const cellWidth = cols === 2 ? 520 : useDuoSplit ? 1040 : 780;
+  const cellWidth =
+    orientation === 'portrait'
+      ? cols === 2
+        ? 460
+        : useDuoSplit
+          ? 920
+          : 660
+      : cols === 2
+        ? 520
+        : useDuoSplit
+          ? 1040
+          : 780;
   const cellHeight = useDuoSplit
     ? Math.round((cellWidth - 8) / 2 / singleRatio)
     : Math.round(cellWidth / singleRatio);

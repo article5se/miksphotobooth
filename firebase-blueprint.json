@@ -222,6 +222,133 @@
         "imageData",
         "createdAt"
       ]
+    },
+    "HallSettings": {
+      "title": "HallSettings",
+      "description": "Global Admin Hall configuration controlling whether the public Chat Hall is open.",
+      "type": "object",
+      "properties": {
+        "chatOpen": {
+          "type": "boolean"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["chatOpen", "updatedByUid", "updatedAt"]
+    },
+    "HallAnnouncement": {
+      "title": "HallAnnouncement",
+      "description": "Broadcast notification published by verified Admin:Miks and displayed across all devices.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "important", "event"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "title",
+        "message",
+        "severity",
+        "active",
+        "authorUid",
+        "authorName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HallChatMessage": {
+      "title": "HallChatMessage",
+      "description": "Public message with optional compressed JPEG image inside the shared Chat Hall.",
+      "type": "object",
+      "properties": {
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "senderColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "isAdmin": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "imageData": {
+          "type": "string",
+          "maxLength": 160000
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "authorUid",
+        "senderName",
+        "senderColor",
+        "isAdmin",
+        "text",
+        "imageData",
+        "visibility",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -240,6 +367,18 @@
     "/pairSessions/{sessionId}/frames/{frameId}": {
       "schema": { "$ref": "PairFrame" },
       "description": "Synchronized compressed photo frames belonging to a pair session."
+    },
+    "/hallSettings/{settingId}": {
+      "schema": { "$ref": "HallSettings" },
+      "description": "Global Chat Hall open/paused status managed solely by verified Admin:Miks."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "HallAnnouncement" },
+      "description": "Global broadcast notifications pushed from Admin Hall to every connected device."
+    },
+    "/chatHallMessages/{messageId}": {
+      "schema": { "$ref": "HallChatMessage" },
+      "description": "Shared Chat Hall lounge messages supporting text and size-capped compressed JPEG images."
     }
   }
 }

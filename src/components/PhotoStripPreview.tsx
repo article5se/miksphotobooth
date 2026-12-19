@@ -6,6 +6,7 @@ import {
   DEFAULT_PHOTO_POSITION,
   type DesignId,
   type LayoutCount,
+  type Orientation,
   type PairStyle,
   type PhotoPosition,
   type StickerId,
@@ -200,6 +201,7 @@ interface PhotoStripPreviewProps {
   designId: DesignId;
   stickerId?: StickerId;
   cropMode?: CropMode;
+  orientation?: Orientation;
   cornerStyle?: CornerStyle;
   caption: string;
   showDate: boolean;
@@ -235,6 +237,7 @@ export function PhotoStripPreview({
   designId,
   stickerId = 'none',
   cropMode = 'contain',
+  orientation = 'landscape',
   cornerStyle = 'sharp',
   caption,
   showDate,
@@ -263,9 +266,16 @@ export function PhotoStripPreview({
   const hasAnyPhoto = filledCount > 0;
   const dateLabel = formatStripDate();
   const stickerGlyph = stickerId !== 'none' ? STICKER_MAP[stickerId].glyph : '';
+  const isPortrait = orientation === 'portrait';
+  const singleAspectClass = isPortrait ? 'aspect-[3/4]' : 'aspect-[4/3]';
+  const duoAspectClass = isPortrait ? 'aspect-[3/2]' : 'aspect-[8/3]';
   const widthClass = useDuoSplit
     ? DUO_WIDTH_BY_LAYOUT[layoutCount]
-    : WIDTH_BY_LAYOUT[layoutCount];
+    : isPortrait && layoutCount === 1
+      ? 'w-[196px]'
+      : isPortrait && (layoutCount === 2 || layoutCount === 3)
+        ? 'w-[152px]'
+        : WIDTH_BY_LAYOUT[layoutCount];
   const radiusClass = cornerStyle === 'rounded' ? 'rounded-[8px]' : '';
   const imgFitClass =
     cropMode === 'crop'
@@ -277,7 +287,7 @@ export function PhotoStripPreview({
       {!hasAnyPhoto && !choosingSlot ? (
         <div
           className={`flex flex-col items-center justify-center gap-[8px] px-2 text-center ${
-            isSingle ? 'aspect-[4/3]' : 'min-h-[215px]'
+            isSingle ? singleAspectClass : 'min-h-[215px]'
           }`}
         >
           <span className={`text-[32px] leading-none ${theme.accent}`}>✳</span>
@@ -288,7 +298,8 @@ export function PhotoStripPreview({
           </b>
           <small className={`font-mono text-[9px] tracking-[0.5px] ${theme.sub}`}>
             {layoutCount} {layoutCount === 1 ? 'snapshot' : 'snapshots'} ·{' '}
-            {cropMode === 'crop' ? 'smart crop' : 'full uncropped'}
+            {isPortrait ? 'portrait' : 'landscape'} ·{' '}
+            {cropMode === 'crop' ? 'smart crop' : 'full'}
           </small>
         </div>
       ) : (
@@ -334,7 +345,7 @@ export function PhotoStripPreview({
                     type="button"
                     onClick={() => onSelectSlot?.(idx)}
                     aria-label={`Place duo photo in slot ${idx + 1}`}
-                    className={`flex aspect-[8/3] w-full cursor-pointer flex-col items-center justify-center gap-0.5 border-2 border-dashed border-accent bg-accent/15 font-mono text-[8px] font-semibold tracking-[0.6px] text-accent transition-all hover:scale-[1.02] hover:bg-accent/25 ${radiusClass}`}
+                    className={`flex ${duoAspectClass} w-full cursor-pointer flex-col items-center justify-center gap-0.5 border-2 border-dashed border-accent bg-accent/15 font-mono text-[8px] font-semibold tracking-[0.6px] text-accent transition-all hover:scale-[1.02] hover:bg-accent/25 ${radiusClass}`}
                   >
                     <span>0{idx + 1}</span>
                     <span className="text-[7px] uppercase">Tap to place</span>
@@ -346,7 +357,7 @@ export function PhotoStripPreview({
                     onClick={() => onEditSlotClick?.(idx)}
                     {...dragHandlers}
                     aria-label={`Move photo to slot ${idx + 1}`}
-                    className={`flex aspect-[8/3] w-full cursor-pointer flex-col items-center justify-center gap-0.5 border border-dashed font-mono text-[8px] transition-all ${radiusClass} ${
+                    className={`flex ${duoAspectClass} w-full cursor-pointer flex-col items-center justify-center gap-0.5 border border-dashed font-mono text-[8px] transition-all ${radiusClass} ${
                       isDropTarget
                         ? 'border-2 border-accent bg-accent/20 text-accent'
                         : selectedSlot !== null
@@ -362,7 +373,7 @@ export function PhotoStripPreview({
                 ) : (
                   <div
                     key={idx}
-                    className={`flex aspect-[8/3] w-full items-center justify-center font-mono text-[8px] ${radiusClass} ${theme.emptySlot}`}
+                    className={`flex ${duoAspectClass} w-full items-center justify-center font-mono text-[8px] ${radiusClass} ${theme.emptySlot}`}
                   >
                     0{idx + 1}
                   </div>
@@ -375,7 +386,7 @@ export function PhotoStripPreview({
                   onDragStart={() => editingGrid && setDragFrom(idx)}
                   onClick={() => editingGrid && onEditSlotClick?.(idx)}
                   {...dragHandlers}
-                  className={`group relative grid aspect-[8/3] w-full grid-cols-2 gap-[2px] overflow-hidden ${radiusClass} ${theme.seam} ${
+                  className={`group relative grid ${duoAspectClass} w-full grid-cols-2 gap-[2px] overflow-hidden ${radiusClass} ${theme.seam} ${
                     editingGrid ? 'cursor-grab active:cursor-grabbing' : ''
                   } ${
                     duoInteractive || isSelected || isDropTarget
@@ -462,7 +473,7 @@ export function PhotoStripPreview({
                   type="button"
                   onClick={() => onSelectSlot?.(idx)}
                   aria-label={`Place photo in slot ${idx + 1}`}
-                  className={`flex aspect-[4/3] w-full cursor-pointer flex-col items-center justify-center gap-0.5 border-2 border-dashed border-accent bg-accent/15 font-mono text-[8px] font-semibold tracking-[0.6px] text-accent transition-all hover:scale-[1.02] hover:bg-accent/25 ${radiusClass}`}
+                  className={`flex ${singleAspectClass} w-full cursor-pointer flex-col items-center justify-center gap-0.5 border-2 border-dashed border-accent bg-accent/15 font-mono text-[8px] font-semibold tracking-[0.6px] text-accent transition-all hover:scale-[1.02] hover:bg-accent/25 ${radiusClass}`}
                 >
                   <span>0{idx + 1}</span>
                   <span className="text-[7px] uppercase">Tap to place</span>
@@ -474,7 +485,7 @@ export function PhotoStripPreview({
                   onClick={() => onEditSlotClick?.(idx)}
                   {...dragHandlers}
                   aria-label={`Move photo to slot ${idx + 1}`}
-                  className={`flex aspect-[4/3] w-full cursor-pointer flex-col items-center justify-center gap-0.5 border border-dashed font-mono text-[8px] transition-all ${radiusClass} ${
+                  className={`flex ${singleAspectClass} w-full cursor-pointer flex-col items-center justify-center gap-0.5 border border-dashed font-mono text-[8px] transition-all ${radiusClass} ${
                     isDropTarget
                       ? 'border-2 border-accent bg-accent/20 text-accent'
                       : selectedSlot !== null
@@ -490,7 +501,7 @@ export function PhotoStripPreview({
               ) : (
                 <div
                   key={idx}
-                  className={`flex aspect-[4/3] w-full items-center justify-center font-mono text-[8px] ${radiusClass} ${theme.emptySlot}`}
+                  className={`flex ${singleAspectClass} w-full items-center justify-center font-mono text-[8px] ${radiusClass} ${theme.emptySlot}`}
                 >
                   0{idx + 1}
                 </div>
@@ -506,7 +517,7 @@ export function PhotoStripPreview({
                 onDragStart={() => editingGrid && setDragFrom(idx)}
                 onClick={() => editingGrid && onEditSlotClick?.(idx)}
                 {...dragHandlers}
-                className={`group relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden ${radiusClass} ${theme.slot} ${
+                className={`group relative flex ${singleAspectClass} w-full items-center justify-center overflow-hidden ${radiusClass} ${theme.slot} ${
                   editingGrid ? 'cursor-grab active:cursor-grabbing' : ''
                 } ${
                   isRetaking || slotInteractive || isSelected || isDropTarget

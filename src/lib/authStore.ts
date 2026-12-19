@@ -1,4 +1,4 @@
-import { makeSafeId, type SavedStrip, type UserAccount } from './types';
+import { isReservedAdminName, makeSafeId, type SavedStrip, type UserAccount } from './types';
 
 const ACCOUNTS_KEY = 'miksphotobooth_accounts_v1';
 const ACTIVE_USER_KEY = 'miksphotobooth_active_user_v1';
@@ -83,7 +83,11 @@ export function getActiveAccount(): UserAccount | null {
     const activeId = window.localStorage.getItem(ACTIVE_USER_KEY);
     if (!activeId) return null;
     const match = readAccounts().find((acc) => acc.id === activeId);
-    return match ? toPublicAccount(match) : null;
+    if (!match) return null;
+    if (isReservedAdminName(match.displayName) || isReservedAdminName(match.username)) {
+      return null;
+    }
+    return toPublicAccount(match);
   } catch {
     return null;
   }
@@ -101,6 +105,12 @@ export async function signUpAccount(params: {
 
   if (!displayName) {
     return { ok: false, error: 'Please enter your display name.' };
+  }
+  if (isReservedAdminName(displayName) || isReservedAdminName(username)) {
+    return {
+      ok: false,
+      error: 'That name is reserved for the verified Admin:Miks account.',
+    };
   }
   if (!/^[a-z0-9._-]{3,24}$/.test(username)) {
     return {

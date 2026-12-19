@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from 'react';
-import { Eye, EyeOff, X } from 'lucide-react';
+import { Eye, EyeOff, Shield, X } from 'lucide-react';
 import { AVATAR_COLORS, logInAccount, signUpAccount } from '../lib/authStore';
+import { signInHallWithEmail, signUpHallWithEmail } from '../lib/communityService';
 import type { UserAccount } from '../lib/types';
 
 const COLOR_SWATCH_CLASS: Record<string, string> = {
@@ -14,14 +15,24 @@ const COLOR_SWATCH_CLASS: Record<string, string> = {
 
 interface AuthModalProps {
   initialMode: 'login' | 'signup';
+  initialSection?: 'local' | 'hall';
   onClose: () => void;
   onSuccess: (user: UserAccount, mode: 'login' | 'signup') => void;
+  onHallAuthSuccess?: (isAdmin: boolean, emailVerified: boolean) => void;
 }
 
-export function AuthModal({ initialMode, onClose, onSuccess }: AuthModalProps) {
+export function AuthModal({
+  initialMode,
+  initialSection = 'local',
+  onClose,
+  onSuccess,
+  onHallAuthSuccess,
+}: AuthModalProps) {
+  const [section, setSection] = useState<'local' | 'hall'>(initialSection);
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [avatarColor, setAvatarColor] = useState(AVATAR_COLORS[0]);
   const [showPassword, setShowPassword] = useState(false);
@@ -35,6 +46,27 @@ export function AuthModal({ initialMode, onClose, onSuccess }: AuthModalProps) {
     setSubmitting(true);
 
     try {
+      if (section === 'hall') {
+        if (mode === 'signup') {
+          const result = await signUpHallWithEmail({ displayName, email, password });
+          if (!result.ok) {
+            setError(result.error);
+          } else {
+            onHallAuthSuccess?.(result.isAdmin, result.user.emailVerified);
+            onClose();
+          }
+        } else {
+          const result = await signInHallWithEmail(email, password);
+          if (!result.ok) {
+            setError(result.error);
+          } else {
+            onHallAuthSuccess?.(result.isAdmin, result.user.emailVerified);
+            onClose();
+          }
+        }
+        return;
+      }
+
       if (mode === 'signup') {
         const result = await signUpAccount({
           displayName,
@@ -69,7 +101,7 @@ export function AuthModal({ initialMode, onClose, onSuccess }: AuthModalProps) {
       onClick={onClose}
     >
       <div
-        className="animate-soft-rise relative w-full max-w-[390px] rounded-[14px] border border-line bg-surface p-6 shadow-[0_18px_50px_rgba(39,35,31,0.22)]"
+        className="animate-soft-rise relative w-full max-w-[395px] rounded-[14px] border border-line bg-surface p-6 shadow-[0_18px_50px_rgba(39,35,31,0.22)]"
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -82,19 +114,56 @@ export function AuthModal({ initialMode, onClose, onSuccess }: AuthModalProps) {
         </button>
 
         <p className="m-0 font-mono text-[9px] tracking-[1.3px] text-accent">
-          MIKSPHOTOBOOTH ACCOUNT
+          {section === 'hall' ? 'CHAT HALL & ADMIN:MIKS' : 'MIKSPHOTOBOOTH ACCOUNT'}
         </p>
         <h2 className="m-0 mt-1 font-serif text-[26px] font-semibold text-ink">
-          {mode === 'signup' ? 'Create your profile' : 'Welcome back'}
+          {section === 'hall'
+            ? mode === 'signup'
+              ? 'Join online hall'
+              : 'Hall sign in'
+            : mode === 'signup'
+              ? 'Create your profile'
+              : 'Welcome back'}
         </h2>
         <p className="m-0 mt-1 text-[12px] text-muted">
-          {mode === 'signup'
-            ? 'Save your name, keepsake gallery, and join duo rooms faster.'
-            : 'Log in to access your saved name and photo strip gallery.'}
+          {section === 'hall'
+            ? 'Use your email & password for Chat Hall and Admin:Miks—works on any free hosting site.'
+            : mode === 'signup'
+              ? 'Save your name and keepsake gallery on this device.'
+              : 'Log in to access your saved name and photo strip gallery.'}
         </p>
 
+        {/* Account Type Switcher */}
+        <div className="mt-3.5 grid grid-cols-2 rounded-[6px] border border-line bg-paper p-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setSection('local');
+              setError('');
+            }}
+            className={`cursor-pointer rounded-[4px] border-0 py-1.5 font-sans text-[11px] font-semibold transition-colors ${
+              section === 'local' ? 'bg-accent text-white' : 'bg-transparent text-muted hover:text-ink'
+            }`}
+          >
+            Booth Profile
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSection('hall');
+              setError('');
+            }}
+            className={`flex cursor-pointer items-center justify-center gap-1 rounded-[4px] border-0 py-1.5 font-sans text-[11px] font-semibold transition-colors ${
+              section === 'hall' ? 'bg-[#dc2626] text-white' : 'bg-transparent text-muted hover:text-ink'
+            }`}
+          >
+            <Shield size={11} />
+            Hall / Admin
+          </button>
+        </div>
+
         {/* Mode Tabs */}
-        <div className="mt-4 grid grid-cols-2 rounded-[6px] border border-line bg-paper p-0.5">
+        <div className="mt-2.5 grid grid-cols-2 rounded-[6px] border border-line bg-paper p-0.5">
           <button
             type="button"
             onClick={() => {
@@ -138,19 +207,35 @@ export function AuthModal({ initialMode, onClose, onSuccess }: AuthModalProps) {
             </div>
           )}
 
-          <div>
-            <label className="mb-1 block font-mono text-[9px] tracking-[1.1px] text-muted">
-              USERNAME
-            </label>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. mik.booth"
-              autoComplete="username"
-              className="w-full rounded-[6px] border border-line bg-paper px-3 py-2 font-sans text-[13px] text-ink outline-none focus:border-accent"
-            />
-          </div>
+          {section === 'hall' ? (
+            <div>
+              <label className="mb-1 block font-mono text-[9px] tracking-[1.1px] text-muted">
+                EMAIL
+              </label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                autoComplete="email"
+                className="w-full rounded-[6px] border border-line bg-paper px-3 py-2 font-sans text-[13px] text-ink outline-none focus:border-[#dc2626]"
+              />
+            </div>
+          ) : (
+            <div>
+              <label className="mb-1 block font-mono text-[9px] tracking-[1.1px] text-muted">
+                USERNAME
+              </label>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="e.g. mik.booth"
+                autoComplete="username"
+                className="w-full rounded-[6px] border border-line bg-paper px-3 py-2 font-sans text-[13px] text-ink outline-none focus:border-accent"
+              />
+            </div>
+          )}
 
           <div>
             <label className="mb-1 block font-mono text-[9px] tracking-[1.1px] text-muted">
@@ -161,7 +246,7 @@ export function AuthModal({ initialMode, onClose, onSuccess }: AuthModalProps) {
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 4 characters"
+                placeholder={section === 'hall' ? 'At least 6 characters' : 'At least 4 characters'}
                 autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 className="w-full rounded-[6px] border border-line bg-paper py-2 pr-9 pl-3 font-sans text-[13px] text-ink outline-none focus:border-accent"
               />
@@ -176,7 +261,7 @@ export function AuthModal({ initialMode, onClose, onSuccess }: AuthModalProps) {
             </div>
           </div>
 
-          {mode === 'signup' && (
+          {section === 'local' && mode === 'signup' && (
             <div>
               <label className="mb-1.5 block font-mono text-[9px] tracking-[1.1px] text-muted">
                 PROFILE COLOR
@@ -206,7 +291,9 @@ export function AuthModal({ initialMode, onClose, onSuccess }: AuthModalProps) {
           <button
             type="submit"
             disabled={submitting}
-            className="mt-1 cursor-pointer rounded-[6px] border-0 bg-accent py-2.5 font-sans text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
+            className={`mt-1 cursor-pointer rounded-[6px] border-0 py-2.5 font-sans text-[13px] font-semibold text-white transition-colors disabled:opacity-50 ${
+              section === 'hall' ? 'bg-[#dc2626] hover:bg-[#b91c1c]' : 'bg-accent hover:bg-accent-hover'
+            }`}
           >
             {submitting
               ? 'Please wait…'
@@ -217,9 +304,11 @@ export function AuthModal({ initialMode, onClose, onSuccess }: AuthModalProps) {
         </form>
 
         <p className="m-0 mt-3 text-center text-[10px] leading-relaxed text-muted">
-          Saved locally on this device with salted SHA-256 hashing—works on any free hosting site.
+          The name <strong className="text-[#dc2626]">Admin:Miks</strong> is reserved exclusively for
+          the verified booth owner account.
         </p>
       </div>
     </div>
   );
 }
+
