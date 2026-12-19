@@ -1,0 +1,6 @@
+{
+  "name": "Little Moments Photo Booth",
+  "description": "A tiny photo booth for big memories — capture a 3-shot photo strip with live filters, mirror preview, countdown, and instant download.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

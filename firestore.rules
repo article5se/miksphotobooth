@@ -1,0 +1,288 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Primitives ----
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailHash(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]+$');
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'emailHash', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'emailHash', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && isValidEmailHash(data.emailHash)
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidEmailDirectoryEntry(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'photoURL', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid
+        && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidPairSession(data) {
+      return data.keys().hasAll([
+          'hostUid',
+          'guestUid',
+          'memberUids',
+          'hostName',
+          'guestName',
+          'hostAvatar',
+          'guestAvatar',
+          'status',
+          'layoutCount',
+          'designId',
+          'pairStyle',
+          'caption',
+          'showDate',
+          'roundId',
+          'countdownSeq',
+          'countdownTargetMs',
+          'activeShotIndex',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'hostUid',
+          'guestUid',
+          'memberUids',
+          'hostName',
+          'guestName',
+          'hostAvatar',
+          'guestAvatar',
+          'status',
+          'layoutCount',
+          'designId',
+          'pairStyle',
+          'caption',
+          'showDate',
+          'roundId',
+          'countdownSeq',
+          'countdownTargetMs',
+          'activeShotIndex',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.hostUid)
+        && isValidId(data.guestUid)
+        && data.hostUid != data.guestUid
+        && data.memberUids is list
+        && data.memberUids.size() == 2
+        && data.memberUids[0] is string && data.memberUids[0] == data.hostUid
+        && data.memberUids[1] is string && data.memberUids[1] == data.guestUid
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80
+        && data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 80
+        && data.hostAvatar is string && data.hostAvatar.size() <= 500
+        && data.guestAvatar is string && data.guestAvatar.size() <= 500
+        && data.status in ['invited', 'active', 'ended']
+        && data.layoutCount is int && data.layoutCount in [1, 2, 3, 4, 6, 8]
+        && data.designId in ['cream', 'film', 'terracotta', 'sage', 'blush', 'sky']
+        && data.pairStyle in ['duo', 'alternate']
+        && data.caption is string && data.caption.size() <= 40
+        && data.showDate is bool
+        && data.roundId is string && data.roundId.size() >= 1 && data.roundId.size() <= 64
+        && data.roundId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.countdownSeq is int && data.countdownSeq >= 0
+        && data.countdownTargetMs is int && data.countdownTargetMs >= 0
+        && data.activeShotIndex is int && data.activeShotIndex >= 0 && data.activeShotIndex <= 8
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidPairFrame(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId',
+          'roundId',
+          'shotIndex',
+          'authorUid',
+          'role',
+          'imageData',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId',
+          'roundId',
+          'shotIndex',
+          'authorUid',
+          'role',
+          'imageData',
+          'createdAt'
+        ])
+        && data.sessionId is string && data.sessionId == sessionId && isValidId(data.sessionId)
+        && data.roundId is string && data.roundId.size() >= 1 && data.roundId.size() <= 64
+        && data.roundId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.shotIndex is int && data.shotIndex >= 0 && data.shotIndex < 8
+        && data.authorUid is string && data.authorUid == request.auth.uid && isValidId(data.authorUid)
+        && data.role in ['host', 'guest']
+        && data.imageData is string && data.imageData.size() >= 20 && data.imageData.size() <= 160000
+        && data.imageData.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isSessionMember(data) {
+      return request.auth.uid in data.memberUids;
+    }
+
+    // ---- Users (strict owner-only PII isolation) ----
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId);
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'emailHash', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // ---- Hashed Email Directory (exact-match lookup only, zero listing) ----
+    match /emailDirectory/{emailHash} {
+      allow get: if isSignedIn() && isValidEmailHash(emailHash);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidEmailHash(emailHash)
+        && isValidEmailDirectoryEntry(incoming());
+      allow update: if isVerifiedUser()
+        && isValidEmailHash(emailHash)
+        && isValidEmailDirectoryEntry(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidEmailHash(emailHash)
+        && existing().uid == request.auth.uid;
+    }
+
+    // ---- Pair Sessions (two-person remote photo booth) ----
+    match /pairSessions/{sessionId} {
+      allow get: if isSignedIn()
+        && isValidId(sessionId)
+        && isSessionMember(existing());
+
+      allow list: if isSignedIn()
+        && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidPairSession(incoming())
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'invited'
+        && incoming().countdownSeq == 0
+        && incoming().countdownTargetMs == 0
+        && incoming().activeShotIndex == 0
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().guestUid));
+
+      allow update: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidPairSession(incoming())
+        && isSessionMember(existing())
+        && existing().status != 'ended'
+        && incoming().hostUid == existing().hostUid
+        && incoming().guestUid == existing().guestUid
+        && incoming().memberUids == existing().memberUids
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Guest accepts invitation
+          (
+            existing().status == 'invited'
+            && request.auth.uid == existing().guestUid
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          // Action 2: Either member updates booth design / layout / caption while active
+          || (
+            existing().status == 'active'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['layoutCount', 'designId', 'pairStyle', 'caption', 'showDate', 'updatedAt'])
+          )
+          // Action 3: Either member triggers a synchronized countdown or new round while active
+          || (
+            existing().status == 'active'
+            && incoming().status == 'active'
+            && incoming().countdownSeq >= existing().countdownSeq
+            && incoming().diff(existing()).affectedKeys().hasOnly(['roundId', 'countdownSeq', 'countdownTargetMs', 'activeShotIndex', 'updatedAt'])
+          )
+          // Action 4: Either member ends/declines session (terminal state)
+          || (
+            incoming().status == 'ended'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isSessionMember(existing())
+        && existing().hostUid == request.auth.uid;
+
+      // ---- Synchronized Frames Subcollection ----
+      match /frames/{frameId} {
+        allow get: if isSignedIn()
+          && isValidId(sessionId)
+          && isValidId(frameId)
+          && isSessionMember(get(/databases/$(database)/documents/pairSessions/$(sessionId)).data);
+
+        allow list: if isSignedIn()
+          && isSessionMember(get(/databases/$(database)/documents/pairSessions/$(sessionId)).data);
+
+        allow create: if isVerifiedUser()
+          && isValidId(sessionId)
+          && isValidId(frameId)
+          && isValidPairFrame(incoming(), sessionId)
+          && get(/databases/$(database)/documents/pairSessions/$(sessionId)).data.status == 'active'
+          && isSessionMember(get(/databases/$(database)/documents/pairSessions/$(sessionId)).data)
+          && (
+            (incoming().role == 'host' && request.auth.uid == get(/databases/$(database)/documents/pairSessions/$(sessionId)).data.hostUid)
+            || (incoming().role == 'guest' && request.auth.uid == get(/databases/$(database)/documents/pairSessions/$(sessionId)).data.guestUid)
+          );
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(sessionId)
+          && isValidId(frameId)
+          && isSessionMember(get(/databases/$(database)/documents/pairSessions/$(sessionId)).data)
+          && existing().authorUid == request.auth.uid;
+      }
+    }
+  }
+}

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6efe5">
+  <title>Little Moments Photo Booth</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="#"><span class="brand-mark">✳</span> little moments</a>
+      <span class="top-note">A tiny booth for big memories</span>
+    </header>
+
+    <section class="intro">
+      <p class="eyebrow">YOUR VERY OWN PHOTO BOOTH</p>
+      <h1>Make a little<br><em>memory.</em></h1>
+      <p class="sub">Get your friends together, strike a pose, and keep the moment.</p>
+    </section>
+
+    <section class="booth">
+      <div class="camera-side">
+        <div class="view-head">
+          <span><i class="live-dot"></i> CAMERA PREVIEW</span>
+          <span id="shotCount">0 / 3</span>
+        </div>
+        <div class="camera-frame">
+          <video id="video" autoplay playsinline muted></video>
+          <canvas id="captureCanvas" hidden></canvas>
+          <div id="cameraPlaceholder" class="placeholder">
+            <div class="camera-icon">◎</div>
+            <strong>Your camera goes here</strong>
+            <span>Allow camera access to begin</span>
+          </div>
+          <div id="countdown" class="countdown" aria-live="polite"></div>
+          <div class="frame-corner tl"></div><div class="frame-corner tr"></div>
+          <div class="frame-corner bl"></div><div class="frame-corner br"></div>
+        </div>
+        <div class="controls">
+          <div class="filter-row">
+            <label for="filter">LOOK</label>
+            <select id="filter">
+              <option value="normal">Original</option>
+              <option value="warm">Warm</option>
+              <option value="mono">Black &amp; white</option>
+              <option value="vintage">Vintage</option>
+              <option value="soft">Soft</option>
+            </select>
+            <label class="mirror-toggle"><input id="mirror" type="checkbox" checked> Mirror</label>
+          </div>
+          <div class="button-row">
+            <button id="startCamera" class="btn secondary">Enable camera</button>
+            <button id="startSession" class="btn primary" disabled>Start photo session <span>↗</span></button>
+          </div>
+          <p class="hint" id="status">Your photos stay on this device. Camera access requires HTTPS or localhost.</p>
+        </div>
+      </div>
+
+      <aside class="result-side">
+        <div class="result-heading">
+          <div><p class="eyebrow">YOUR KEEPSAKE</p><h2>Photo strip</h2></div>
+          <span class="film-count">03 FRAMES</span>
+        </div>
+        <div class="strip-wrap">
+          <div id="strip" class="strip">
+            <div class="strip-empty"><span>✳</span><b>Your moments<br>will appear here</b><small>3 snapshots · 1 strip</small></div>
+          </div>
+        </div>
+        <div class="result-actions">
+          <button id="retake" class="btn secondary" disabled>↺ Retake</button>
+          <button id="download" class="btn primary" disabled>Download strip ↓</button>
+        </div>
+        <p class="tiny-note">A little imperfect. A lot memorable.</p>
+      </aside>
+    </section>
+    <footer><span>MADE FOR YOUR MOMENTS</span><span>✳ &nbsp; SMILE, YOU'RE HERE</span></footer>
+  </main>
+  <script src="script.js"></script>
+</body>
+</html>

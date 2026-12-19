@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f6efe5;
+  --color-ink: #27231f;
+  --color-muted: #82796f;
+  --color-accent: #d96d45;
+  --color-accent-hover: #c95f38;
+  --color-line: #ded4c8;
+  --color-surface: #fffdf9;
+  --color-mat: #eee7de;
+  --color-mat-hover: #e5dcd0;
+  --color-booth-dark: #282522;
+  --color-live: #8aab7b;
+
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Playfair Display", Georgia, serif;
+  --font-mono: "DM Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    margin: 0;
+  }
+}
+
+/* Camera preview look filters (mirrors canvas capture definitions 1:1) */
+.preview-filter-normal {
+  filter: none;
+}
+
+.preview-filter-warm {
+  filter: sepia(0.22) saturate(1.22) contrast(1.03);
+}
+
+.preview-filter-mono {
+  filter: grayscale(1) contrast(1.08);
+}
+
+.preview-filter-vintage {
+  filter: sepia(0.48) contrast(0.92) saturate(0.8);
+}
+
+.preview-filter-soft {
+  filter: brightness(1.08) saturate(0.78);
+}
+
+.preview-filter-golden {
+  filter: sepia(0.32) saturate(1.32) brightness(1.05) contrast(1.02);
+}
+
+.preview-filter-fade {
+  filter: contrast(0.86) brightness(1.07) saturate(0.72) sepia(0.12);
+}
+
+.preview-filter-mint {
+  filter: hue-rotate(-14deg) saturate(0.9) brightness(1.05) contrast(1.02);
+}
+
+.preview-filter-rosy {
+  filter: sepia(0.18) hue-rotate(-24deg) saturate(1.18) brightness(1.05);
+}
+
+.preview-filter-noir {
+  filter: grayscale(1) contrast(1.36) brightness(0.96);
+}
+
+/* Film strip sprocket edges */
+.film-sprockets {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 7px,
+    rgba(246, 239, 229, 0.24) 7px,
+    rgba(246, 239, 229, 0.24) 13px,
+    transparent 13px,
+    transparent 20px
+  );
+}
+
+@keyframes shutter-flash {
+  0% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes countdown-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.78);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes photo-develop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+    filter: brightness(1.22);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+.animate-shutter-flash {
+  animation: shutter-flash 380ms ease-out forwards;
+}
+
+.animate-countdown-pop {
+  animation: countdown-pop 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-photo-develop {
+  animation: photo-develop 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}

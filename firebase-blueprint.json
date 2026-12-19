@@ -1,0 +1,245 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user record storing Gmail identity for the signed-in owner only.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "emailHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "emailHash", "updatedAt"]
+    },
+    "EmailDirectoryEntry": {
+      "title": "EmailDirectoryEntry",
+      "description": "Exact-match hashed Gmail lookup record without storing raw email addresses.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "photoURL", "updatedAt"]
+    },
+    "PairSession": {
+      "title": "PairSession",
+      "description": "Shared real-time photo booth session between two signed-in users.",
+      "type": "object",
+      "properties": {
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "guestUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded two-element list containing hostUid and guestUid."
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "guestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "hostAvatar": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "guestAvatar": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["invited", "active", "ended"]
+        },
+        "layoutCount": {
+          "type": "integer",
+          "enum": [1, 2, 3, 4, 6, 8]
+        },
+        "designId": {
+          "type": "string",
+          "enum": ["cream", "film", "terracotta", "sage", "blush", "sky"]
+        },
+        "pairStyle": {
+          "type": "string",
+          "enum": ["duo", "alternate"]
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "showDate": {
+          "type": "boolean"
+        },
+        "roundId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "countdownSeq": {
+          "type": "integer"
+        },
+        "countdownTargetMs": {
+          "type": "integer"
+        },
+        "activeShotIndex": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "hostUid",
+        "guestUid",
+        "memberUids",
+        "hostName",
+        "guestName",
+        "hostAvatar",
+        "guestAvatar",
+        "status",
+        "layoutCount",
+        "designId",
+        "pairStyle",
+        "caption",
+        "showDate",
+        "roundId",
+        "countdownSeq",
+        "countdownTargetMs",
+        "activeShotIndex",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PairFrame": {
+      "title": "PairFrame",
+      "description": "Single compressed photo frame uploaded by a session member for a synchronized shot.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roundId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shotIndex": {
+          "type": "integer"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["host", "guest"]
+        },
+        "imageData": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionId",
+        "roundId",
+        "shotIndex",
+        "authorUid",
+        "role",
+        "imageData",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Owner-only user profile containing private Gmail address."
+    },
+    "/emailDirectory/{emailHash}": {
+      "schema": { "$ref": "EmailDirectoryEntry" },
+      "description": "Non-listable exact-match SHA-256 email hash directory for pairing lookup."
+    },
+    "/pairSessions/{sessionId}": {
+      "schema": { "$ref": "PairSession" },
+      "description": "Two-person remote photo booth sessions restricted to the two memberUids."
+    },
+    "/pairSessions/{sessionId}/frames/{frameId}": {
+      "schema": { "$ref": "PairFrame" },
+      "description": "Synchronized compressed photo frames belonging to a pair session."
+    }
+  }
+}
