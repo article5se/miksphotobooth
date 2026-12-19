@@ -55,8 +55,17 @@ export type RoomWireMessage =
     }
   | { type: 'camera'; ready: boolean }
   | { type: 'config'; config: BoothConfig }
-  | { type: 'start-round'; roundId: string; delayMs: number }
+  | { type: 'start-round'; roundId: string; delayMs: number; timerSeconds?: number }
   | { type: 'retake'; roundId: string }
+  | {
+      type: 'chat';
+      id: string;
+      sender: string;
+      role: MemberRole;
+      text: string;
+      timestamp: number;
+    }
+  | { type: 'typing'; isTyping: boolean }
   | {
       type: 'frame-start';
       transferId: string;
@@ -82,8 +91,10 @@ export interface RoomCallbacks {
   onConnected?: (partnerName: string, partnerCameraReady: boolean, config?: BoothConfig) => void;
   onPartnerCamera?: (ready: boolean) => void;
   onConfig?: (config: BoothConfig) => void;
-  onStartRound?: (roundId: string, delayMs: number) => void;
+  onStartRound?: (roundId: string, delayMs: number, timerSeconds?: number) => void;
   onRetake?: (roundId: string) => void;
+  onChat?: (msg: { id: string; sender: string; role: MemberRole; text: string; timestamp: number }) => void;
+  onTyping?: (isTyping: boolean) => void;
   onFrame?: (frame: PairFrame) => void;
   onPartnerLeft?: () => void;
   onError?: (message: string) => void;
@@ -237,11 +248,31 @@ export class BoothRoomClient {
       return;
     }
     if (msg.type === 'start-round') {
-      this.callbacks.onStartRound?.(msg.roundId, Math.max(1200, Math.min(5000, msg.delayMs)));
+      this.callbacks.onStartRound?.(
+        msg.roundId,
+        Math.max(1200, Math.min(11000, msg.delayMs)),
+        msg.timerSeconds,
+      );
       return;
     }
     if (msg.type === 'retake') {
       this.callbacks.onRetake?.(msg.roundId);
+      return;
+    }
+    if (msg.type === 'chat') {
+      const text = String(msg.text ?? '').trim().slice(0, 400);
+      if (!text) return;
+      this.callbacks.onChat?.({
+        id: String(msg.id || `${Date.now()}`),
+        sender: String(msg.sender || 'Friend').slice(0, 32),
+        role: msg.role === 'host' ? 'host' : 'guest',
+        text,
+        timestamp: Number(msg.timestamp || Date.now()),
+      });
+      return;
+    }
+    if (msg.type === 'typing') {
+      this.callbacks.onTyping?.(Boolean(msg.isTyping));
       return;
     }
     if (msg.type === 'frame-start') {
@@ -289,12 +320,26 @@ export class BoothRoomClient {
     this.sendRaw({ type: 'config', config });
   }
 
-  public sendStartRound(roundId: string, delayMs = 2400): void {
-    this.sendRaw({ type: 'start-round', roundId, delayMs });
+  public sendStartRound(roundId: string, delayMs = 2400, timerSeconds = 3): void {
+    this.sendRaw({ type: 'start-round', roundId, delayMs, timerSeconds });
   }
 
   public sendRetake(roundId: string): void {
     this.sendRaw({ type: 'retake', roundId });
+  }
+
+  public sendChat(msg: {
+    id: string;
+    sender: string;
+    role: MemberRole;
+    text: string;
+    timestamp: number;
+  }): void {
+    this.sendRaw({ type: 'chat', ...msg });
+  }
+
+  public sendTyping(isTyping: boolean): void {
+    this.sendRaw({ type: 'typing', isTyping });
   }
 
   public sendFrame(roundId: string, shotIndex: number, role: MemberRole, imageData: string): void {

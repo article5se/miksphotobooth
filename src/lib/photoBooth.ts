@@ -1,4 +1,27 @@
-import type { DesignId, LayoutCount, PairStyle } from './types';
+import type { DesignId, LayoutCount, PairStyle, StickerId } from './types';
+
+export interface StickerOption {
+  id: StickerId;
+  label: string;
+  glyph: string;
+}
+
+export const STICKERS: StickerOption[] = [
+  { id: 'none', label: 'Clean', glyph: '—' },
+  { id: 'sparkles', label: 'Sparkles', glyph: '✳' },
+  { id: 'hearts', label: 'Hearts', glyph: '♡' },
+  { id: 'stars', label: 'Stars', glyph: '★' },
+  { id: 'film', label: 'Film', glyph: '◉' },
+  { id: 'ribbon', label: 'Bow', glyph: '∞' },
+];
+
+export const STICKER_MAP: Record<StickerId, StickerOption> = STICKERS.reduce(
+  (acc, item) => {
+    acc[item.id] = item;
+    return acc;
+  },
+  {} as Record<StickerId, StickerOption>,
+);
 
 export type FilterKey =
   | 'normal'
@@ -595,6 +618,7 @@ export interface GenerateStripOptions {
   slots: StripSlot[];
   layoutCount: LayoutCount;
   designId: DesignId;
+  stickerId?: StickerId;
   caption: string;
   showDate: boolean;
   isPaired: boolean;
@@ -687,7 +711,16 @@ function drawRoundedCardBackground(
 }
 
 export async function generateStripBlob(options: GenerateStripOptions): Promise<Blob> {
-  const { slots, layoutCount, designId, caption, showDate, isPaired, pairStyle } = options;
+  const {
+    slots,
+    layoutCount,
+    designId,
+    stickerId = 'none',
+    caption,
+    showDate,
+    isPaired,
+    pairStyle,
+  } = options;
 
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await document.fonts.ready;
@@ -785,8 +818,30 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
     }
   }
 
+  // Optional corner sticker accents on the strip
+  if (stickerId !== 'none') {
+    const glyph = STICKER_MAP[stickerId].glyph;
+    ctx.save();
+    ctx.fillStyle = design.isVintage
+      ? 'rgba(130, 86, 48, 0.72)'
+      : design.isDarkMist || design.hasSprockets
+        ? 'rgba(244, 218, 198, 0.85)'
+        : designId === 'terracotta' || designId === 'sage'
+          ? 'rgba(255, 249, 242, 0.88)'
+          : 'rgba(217, 109, 69, 0.85)';
+    ctx.font = '600 28px "DM Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(glyph, sidePad - 12, topPad - 10);
+    ctx.fillText(glyph, width - sidePad + 12, topPad - 10);
+    ctx.font = '600 24px "DM Sans", sans-serif';
+    ctx.fillText(glyph, sidePad + 16, height - footerHeight / 2);
+    ctx.fillText(glyph, width - sidePad - 16, height - footerHeight / 2);
+    ctx.restore();
+  }
+
   // Footer caption + optional date
-  const cleanCaption = (caption.trim() || 'LITTLE MOMENTS ✳').toUpperCase();
+  const cleanCaption = (caption.trim() || 'MIKSPHOTOBOOTH ✳').toUpperCase();
   const spacedCaption = cleanCaption.split('').join(' ');
   const footerCenterY = height - footerHeight / 2;
 
@@ -821,6 +876,23 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
       0.95,
     );
   });
+}
+
+export async function generateStripThumbnail(blob: Blob, maxWidth = 360): Promise<string> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await loadImage(url);
+    const scale = Math.min(1, maxWidth / img.naturalWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Could not create thumbnail canvas.');
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.8);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {

@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { Check, Copy, Link2, Users, X } from 'lucide-react';
+import { Check, Copy, Link2, MessageCircle, Users, X } from 'lucide-react';
 import { buildInviteUrl, normalizeRoomCode } from '../lib/roomConnection';
 import type { PairStyle, RoomState } from '../lib/types';
 
@@ -18,6 +18,9 @@ interface PairPanelProps {
   onLeaveRoom: () => void;
   roomError: string;
   busy: boolean;
+  chatOpen: boolean;
+  unreadCount: number;
+  onToggleChat: () => void;
 }
 
 function copyText(text: string): Promise<boolean> {
@@ -58,6 +61,9 @@ export function PairPanel({
   onLeaveRoom,
   roomError,
   busy,
+  chatOpen,
+  unreadCount,
+  onToggleChat,
 }: PairPanelProps) {
   const [joinInput, setJoinInput] = useState(initialJoinCode);
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
@@ -134,6 +140,24 @@ export function PairPanel({
               Take turns
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onToggleChat}
+            className={`relative flex cursor-pointer items-center gap-1.5 rounded-[5px] border px-3 py-1.5 font-sans text-[11px] font-semibold transition-colors ${
+              chatOpen
+                ? 'border-accent bg-accent text-white'
+                : 'border-line bg-paper text-ink hover:border-accent'
+            }`}
+          >
+            <MessageCircle size={12} />
+            Chat
+            {!chatOpen && unreadCount > 0 && (
+              <span className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 font-mono text-[9px] text-white">
+                {unreadCount}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"

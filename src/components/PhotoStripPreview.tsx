@@ -1,5 +1,5 @@
-import type { DesignId, LayoutCount, PairStyle } from '../lib/types';
-import { formatStripDate, type StripSlot } from '../lib/photoBooth';
+import type { DesignId, LayoutCount, PairStyle, StickerId } from '../lib/types';
+import { formatStripDate, STICKER_MAP, type StripSlot } from '../lib/photoBooth';
 
 interface DesignClassSet {
   card: string;
@@ -126,6 +126,7 @@ interface PhotoStripPreviewProps {
   filledCount: number;
   layoutCount: LayoutCount;
   designId: DesignId;
+  stickerId?: StickerId;
   caption: string;
   showDate: boolean;
   isPaired: boolean;
@@ -139,6 +140,7 @@ export function PhotoStripPreview({
   filledCount,
   layoutCount,
   designId,
+  stickerId = 'none',
   caption,
   showDate,
   isPaired,
@@ -150,9 +152,10 @@ export function PhotoStripPreview({
   const isGrid = layoutCount === 4 || layoutCount === 6 || layoutCount === 8;
   const isSingle = layoutCount === 1;
   const useDuoSplit = isPaired && pairStyle === 'duo';
-  const displayCaption = (caption.trim() || 'LITTLE MOMENTS ✳').toUpperCase();
+  const displayCaption = (caption.trim() || 'MIKSPHOTOBOOTH ✳').toUpperCase();
   const hasAnyPhoto = filledCount > 0;
   const dateLabel = formatStripDate();
+  const stickerGlyph = stickerId !== 'none' ? STICKER_MAP[stickerId].glyph : '';
   const widthClass = useDuoSplit
     ? DUO_WIDTH_BY_LAYOUT[layoutCount]
     : WIDTH_BY_LAYOUT[layoutCount];
@@ -180,6 +183,23 @@ export function PhotoStripPreview({
 
       {theme.vintage && (
         <div className="pointer-events-none absolute inset-[5px] border border-[#745638]/30" />
+      )}
+
+      {stickerGlyph && (
+        <>
+          <span className={`pointer-events-none absolute top-[2px] left-[5px] text-[10px] ${theme.accent}`}>
+            {stickerGlyph}
+          </span>
+          <span className={`pointer-events-none absolute top-[2px] right-[5px] text-[10px] ${theme.accent}`}>
+            {stickerGlyph}
+          </span>
+          <span className={`pointer-events-none absolute bottom-[5px] left-[7px] text-[9px] ${theme.accent}`}>
+            {stickerGlyph}
+          </span>
+          <span className={`pointer-events-none absolute right-[7px] bottom-[5px] text-[9px] ${theme.accent}`}>
+            {stickerGlyph}
+          </span>
+        </>
       )}
 
       {!hasAnyPhoto ? (

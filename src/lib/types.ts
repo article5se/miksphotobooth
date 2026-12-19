@@ -11,6 +11,8 @@ export type DesignId =
   | 'blur'
   | 'mist';
 
+export type StickerId = 'none' | 'sparkles' | 'hearts' | 'stars' | 'film' | 'ribbon';
+export type TimerSeconds = 3 | 5 | 10;
 export type PairStyle = 'duo' | 'alternate';
 export type MemberRole = 'host' | 'guest';
 
@@ -18,6 +20,7 @@ export interface BoothConfig {
   layoutCount: LayoutCount;
   designId: DesignId;
   pairStyle: PairStyle;
+  stickerId: StickerId;
   caption: string;
   showDate: boolean;
 }
@@ -30,6 +33,34 @@ export interface PairFrame {
 }
 
 export type RoomState = 'idle' | 'creating' | 'waiting' | 'joining' | 'connected';
+
+export interface ChatMessage {
+  id: string;
+  sender: string;
+  role: MemberRole;
+  text: string;
+  timestamp: number;
+  mine: boolean;
+}
+
+export interface UserAccount {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarColor: string;
+  createdAt: number;
+}
+
+export interface SavedStrip {
+  id: string;
+  createdAt: number;
+  caption: string;
+  layoutCount: LayoutCount;
+  designId: DesignId;
+  stickerId: StickerId;
+  isPaired: boolean;
+  thumbnail: string;
+}
 
 export function makeSafeId(prefix: string): string {
   const randomPart =
