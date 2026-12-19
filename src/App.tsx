@@ -64,6 +64,7 @@ import {
   makeSafeId,
   type MemberRole,
   type PairStyle,
+  type PartnerLook,
   type RoomState,
   sanitizeCaption,
   sanitizeDisplayName,
@@ -139,6 +140,7 @@ function wait(ms: number): Promise<void> {
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const partnerVideoRef = useRef<HTMLVideoElement | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const syncCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -183,6 +185,12 @@ export default function App() {
   });
   const [partnerName, setPartnerName] = useState('Friend');
   const [partnerCameraReady, setPartnerCameraReady] = useState(false);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [partnerLook, setPartnerLook] = useState<PartnerLook>({
+    filter: 'normal',
+    mirror: true,
+    brightnessBoost: 0,
+  });
 
   // Live Chatroom state
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -190,10 +198,12 @@ export default function App() {
   const [chatOpen, setChatOpen] = useState(true);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  // Paired frame stores
+  // Paired frame stores & manual Take Turns progress
   const [pairRoundId, setPairRoundId] = useState('');
   const [hostPairPhotos, setHostPairPhotos] = useState<Record<number, string>>({});
   const [guestPairPhotos, setGuestPairPhotos] = useState<Record<number, string>>({});
+  const [turnShotIndex, setTurnShotIndex] = useState(0);
+  const [turnActiveRole, setTurnActiveRole] = useState<MemberRole | null>(null);
 
   // Camera, lighting & booth state
   const [cameraReady, setCameraReady] = useState(false);
@@ -277,6 +287,28 @@ export default function App() {
     if (chatOpen) setUnreadCount(0);
   }, [chatOpen]);
 
+  // Bind remote WebRTC MediaStream to partner <video> without unmounting it
+  useEffect(() => {
+    const el = partnerVideoRef.current;
+    if (!el) return;
+    if (remoteStream) {
+      if (el.srcObject !== remoteStream) {
+        el.srcObject = remoteStream;
+      }
+      void el.play().catch(() => {
+        // autoplay may wait until stream has frames
+      });
+    } else if (el.srcObject) {
+      el.srcObject = null;
+    }
+  }, [remoteStream]);
+
+  // Keep partner's preview look (filter, mirror, brightness) synced live when paired
+  useEffect(() => {
+    if (!isPaired) return;
+    roomClientRef.current?.sendLook({ filter, mirror, brightnessBoost });
+  }, [isPaired, filter, mirror, brightnessBoost]);
+
   // Apply live exposure boost CSS on the <video> element without inline style clutter
   const previewVideoFilterStyle = useMemo(() => {
     const base = FILTER_MAP[filter].css;
@@ -284,6 +316,16 @@ export default function App() {
     if (Math.abs(factor - 1) < 0.01) return undefined;
     return { filter: base === 'none' ? `brightness(${factor})` : `${base} brightness(${factor})` };
   }, [filter, brightnessBoost]);
+
+  const partnerFilterKey: FilterKey =
+    partnerLook.filter in FILTER_MAP ? (partnerLook.filter as FilterKey) : 'normal';
+  const partnerActiveFilter = FILTER_MAP[partnerFilterKey];
+  const partnerVideoFilterStyle = useMemo(() => {
+    const base = partnerActiveFilter.css;
+    const factor = Number((1 + partnerLook.brightnessBoost / 100).toFixed(2));
+    if (Math.abs(factor - 1) < 0.01) return undefined;
+    return { filter: base === 'none' ? `brightness(${factor})` : `${base} brightness(${factor})` };
+  }, [partnerActiveFilter.css, partnerLook.brightnessBoost]);
 
   const handleChangeMyName = useCallback((value: string) => {
     setMyName(value);
@@ -341,6 +383,7 @@ export default function App() {
 
   const applyRemoteConfig = useCallback((cfg: BoothConfig) => {
     setLayoutCount(cfg.layoutCount);
+    setTurnShotIndex((prev) => Math.min(prev, cfg.layoutCount));
     setDesignId(cfg.designId);
     setPairStyle(cfg.pairStyle);
     setStickerId(cfg.stickerId ?? 'none');
@@ -468,6 +511,121 @@ export default function App() {
     [],
   );
 
+  // Run a single manual Take Turns shot (both sides see countdown; only active role captures; never auto-advances)
+  const executeTurnShot = useCallback(
+    async (
+      roundId: string,
+      shotIndex: number,
+      activeRole: MemberRole,
+      syncedTimerSeconds?: number,
+    ) => {
+      const token = sessionTokenRef.current + 1;
+      sessionTokenRef.current = token;
+
+      const totalShots = layoutCountRef.current;
+      const myCurrentRole = myRoleRef.current;
+      const isMyTurn = activeRole === myCurrentRole;
+      const seconds = Math.max(3, Math.min(10, syncedTimerSeconds ?? timerSecondsRef.current));
+
+      if (roundId && activeRoundRef.current !== roundId) {
+        setPairRoundId(roundId);
+        activeRoundRef.current = roundId;
+      }
+
+      setTurnShotIndex(shotIndex);
+      setTurnActiveRole(activeRole);
+      setBusy(true);
+      setStatus(
+        isMyTurn
+          ? `Shot ${shotIndex + 1} of ${totalShots} — strike your pose!`
+          : `Shot ${shotIndex + 1} of ${totalShots} — watching partner strike a pose!`,
+      );
+
+      try {
+        for (let n = seconds; n >= 1; n -= 1) {
+          if (sessionTokenRef.current !== token) return;
+          setCountdownText(String(n));
+          setCountdownTick((t) => t + 1);
+          if (soundEnabledRef.current && n <= 3) {
+            playCountdownBeep(n === 1);
+          }
+          await wait(850);
+        }
+
+        if (sessionTokenRef.current !== token) return;
+        setCountdownText('✳');
+        setCountdownTick((t) => t + 1);
+        setFlashTick((t) => t + 1);
+        if (soundEnabledRef.current) {
+          playShutterClick();
+        }
+
+        if (
+          isMyTurn &&
+          cameraReadyRef.current &&
+          videoRef.current &&
+          captureCanvasRef.current &&
+          syncCanvasRef.current
+        ) {
+          const highRes = captureVideoFrame(
+            videoRef.current,
+            captureCanvasRef.current,
+            filterRef.current,
+            mirrorRef.current,
+            960,
+            0.92,
+            brightnessRef.current,
+          );
+          const syncJpeg = capturePairSyncFrame(
+            videoRef.current,
+            syncCanvasRef.current,
+            filterRef.current,
+            mirrorRef.current,
+            brightnessRef.current,
+          );
+
+          if (myCurrentRole === 'host') {
+            setHostPairPhotos((prev) => ({ ...prev, [shotIndex]: highRes }));
+          } else {
+            setGuestPairPhotos((prev) => ({ ...prev, [shotIndex]: highRes }));
+          }
+
+          roomClientRef.current?.sendFrame(roundId, shotIndex, myCurrentRole, syncJpeg);
+        } else if (isMyTurn && !cameraReadyRef.current) {
+          setStatus('Enable your camera so your shot joins the strip!');
+        }
+
+        await wait(280);
+        if (sessionTokenRef.current !== token) return;
+
+        const nextShot = Math.min(shotIndex + 1, totalShots);
+        setTurnShotIndex(nextShot);
+
+        if (nextShot >= totalShots) {
+          setStatus('Strip complete! Customize the design, chat, or download your keepsake.');
+        } else {
+          const nextRole: MemberRole = nextShot % 2 === 0 ? 'host' : 'guest';
+          setStatus(
+            nextRole === myCurrentRole
+              ? `Your turn (Shot ${nextShot + 1} of ${totalShots})! Press Start when ready.`
+              : `Shot ${nextShot + 1} of ${totalShots} — waiting for your partner to press Start.`,
+          );
+        }
+      } catch {
+        if (sessionTokenRef.current === token) {
+          setStatus('Something went wrong capturing this turn. Please try again.');
+        }
+      } finally {
+        if (sessionTokenRef.current === token) {
+          setBusy(false);
+          setTurnActiveRole(null);
+          setCountdownText('');
+        }
+      }
+    },
+    [],
+  );
+
   // Initialize PeerJS room client once
   useEffect(() => {
     const client = new BoothRoomClient({
@@ -478,6 +636,7 @@ export default function App() {
         setStatus(`Room ${code} ready! Share the code or invite link with your friend.`);
       },
       onConnected: (name, partnerCam, remoteConfig) => {
+        const nextRoundId = makeSafeId('rnd');
         setPartnerName(name);
         setPartnerCameraReady(partnerCam);
         setRoomState('connected');
@@ -486,13 +645,33 @@ export default function App() {
         setUnreadCount(0);
         setChatOpen(true);
         setPartnerTyping(false);
+        setPairRoundId(nextRoundId);
+        activeRoundRef.current = nextRoundId;
+        setHostPairPhotos({});
+        setGuestPairPhotos({});
+        setTurnShotIndex(0);
+        setTurnActiveRole(null);
         if (remoteConfig) {
           applyRemoteConfig(remoteConfig);
         }
+        roomClientRef.current?.sendLook({
+          filter: filterRef.current,
+          mirror: mirrorRef.current,
+          brightnessBoost: brightnessRef.current,
+        });
         setStatus(`Paired with ${name}! Turn on your cameras and say hi in the chatroom.`);
       },
       onPartnerCamera: (ready) => {
         setPartnerCameraReady(ready);
+        if (!ready) {
+          setRemoteStream(null);
+        }
+      },
+      onPartnerLook: (look) => {
+        setPartnerLook(look);
+      },
+      onRemoteStream: (stream) => {
+        setRemoteStream(stream);
       },
       onConfig: (cfg) => {
         applyRemoteConfig(cfg);
@@ -500,15 +679,20 @@ export default function App() {
       onStartRound: (roundId, delayMs, syncedTimer) => {
         void executePairedRound(roundId, delayMs, syncedTimer);
       },
+      onTurnStart: (roundId, shotIndex, role, syncedTimer) => {
+        void executeTurnShot(roundId, shotIndex, role, syncedTimer);
+      },
       onRetake: (roundId) => {
         sessionTokenRef.current += 1;
         setBusy(false);
+        setTurnActiveRole(null);
+        setTurnShotIndex(0);
         setCountdownText('');
         setPairRoundId(roundId);
         activeRoundRef.current = roundId;
         setHostPairPhotos({});
         setGuestPairPhotos({});
-        setStatus('Cleared! Start a new duo session whenever you are both ready.');
+        setStatus('Cleared! Press Start whenever it is your turn.');
       },
       onChat: (msg) => {
         setChatMessages((prev) => [...prev, { ...msg, mine: false }]);
@@ -534,10 +718,13 @@ export default function App() {
       onPartnerLeft: () => {
         sessionTokenRef.current += 1;
         setBusy(false);
+        setTurnActiveRole(null);
+        setTurnShotIndex(0);
         setCountdownText('');
         setRoomState('idle');
         setRoomCode('');
         setPartnerCameraReady(false);
+        setRemoteStream(null);
         setPartnerTyping(false);
         setHostPairPhotos({});
         setGuestPairPhotos({});
@@ -555,7 +742,7 @@ export default function App() {
       client.destroy();
       roomClientRef.current = null;
     };
-  }, [applyRemoteConfig, executePairedRound]);
+  }, [applyRemoteConfig, executePairedRound, executeTurnShot]);
 
   // Camera cleanup
   const stopCamera = useCallback(() => {
@@ -569,8 +756,10 @@ export default function App() {
     }
     setCameraReady(false);
     setBusy(false);
+    setTurnActiveRole(null);
     setCountdownText('');
     setRetakingSlot(null);
+    roomClientRef.current?.setLocalStream(null);
     roomClientRef.current?.sendCameraReady(false);
   }, []);
 
@@ -618,12 +807,15 @@ export default function App() {
   const handleLeaveRoom = useCallback(() => {
     sessionTokenRef.current += 1;
     setBusy(false);
+    setTurnActiveRole(null);
+    setTurnShotIndex(0);
     setCountdownText('');
     roomClientRef.current?.leave();
     setRoomState('idle');
     setRoomCode('');
     setRoomError('');
     setPartnerCameraReady(false);
+    setRemoteStream(null);
     setPartnerTyping(false);
     setChatMessages([]);
     setUnreadCount(0);
@@ -673,6 +865,7 @@ export default function App() {
   const handleSelectLayout = useCallback(
     (count: LayoutCount) => {
       setLayoutCount(count);
+      setTurnShotIndex((prev) => Math.min(prev, count));
       if (!isPaired && soloPhotos.length > count) {
         setSoloPhotos((prev) => prev.slice(0, count));
       }
@@ -717,8 +910,18 @@ export default function App() {
     (nextStyle: PairStyle) => {
       setPairStyle(nextStyle);
       broadcastConfig({ pairStyle: nextStyle });
+      if (isPaired && nextStyle === 'alternate') {
+        const nextRole: MemberRole = turnShotIndex % 2 === 0 ? 'host' : 'guest';
+        setStatus(
+          turnShotIndex >= layoutCount
+            ? 'Take turns strip complete! Hit Retake to shoot again.'
+            : nextRole === myRole
+              ? `Take turns mode: it's your turn (Shot ${turnShotIndex + 1}/${layoutCount}) — press Start when ready.`
+              : `Take turns mode: watching ${partnerName} live until they press Start.`,
+        );
+      }
     },
-    [broadcastConfig],
+    [broadcastConfig, isPaired, layoutCount, myRole, partnerName, turnShotIndex],
   );
 
   const handleCaptionChange = useCallback(
@@ -778,10 +981,11 @@ export default function App() {
           setMirror(false);
         }
         setCameraReady(true);
+        roomClientRef.current?.setLocalStream(nextStream);
         roomClientRef.current?.sendCameraReady(true);
         setStatus(
           isPaired
-            ? 'Camera ready! Start your duo session when both of you are set.'
+            ? 'Camera ready! Live view is shared with your partner.'
             : 'Camera ready! Try the Light button if your room is dark.',
         );
       } catch (err) {
@@ -899,6 +1103,30 @@ export default function App() {
     if (busy) return;
 
     if (isPaired) {
+      if (pairStyle === 'alternate') {
+        const expectedRole: MemberRole = turnShotIndex % 2 === 0 ? 'host' : 'guest';
+        if (turnShotIndex >= layoutCount) {
+          setStatus('Strip complete! Hit Retake to start a new round.');
+          return;
+        }
+        if (expectedRole !== myRole) {
+          setStatus(`Waiting for ${partnerName} to press Start.`);
+          return;
+        }
+        if (!cameraReady) {
+          setStatus('Enable your camera to take your turn!');
+          return;
+        }
+        const roundId = activeRoundRef.current || makeSafeId('rnd');
+        if (!activeRoundRef.current) {
+          setPairRoundId(roundId);
+          activeRoundRef.current = roundId;
+        }
+        roomClientRef.current?.sendTurnStart(roundId, turnShotIndex, myRole, timerSeconds);
+        void executeTurnShot(roundId, turnShotIndex, myRole, timerSeconds);
+        return;
+      }
+
       const roundId = makeSafeId('rnd');
       const delayMs = timerSeconds * 850;
       roomClientRef.current?.sendStartRound(roundId, delayMs, timerSeconds);
@@ -958,7 +1186,20 @@ export default function App() {
         setCountdownText('');
       }
     }
-  }, [busy, cameraReady, executePairedRound, isPaired, layoutCount, runSoloCountdown, timerSeconds]);
+  }, [
+    busy,
+    cameraReady,
+    executePairedRound,
+    executeTurnShot,
+    isPaired,
+    layoutCount,
+    myRole,
+    pairStyle,
+    partnerName,
+    runSoloCountdown,
+    timerSeconds,
+    turnShotIndex,
+  ]);
 
   // Build normalized slots for preview & download
   const { displaySlots, filledCount } = useMemo(() => {
@@ -1000,8 +1241,16 @@ export default function App() {
       activeRoundRef.current = nextRoundId;
       setHostPairPhotos({});
       setGuestPairPhotos({});
+      setTurnShotIndex(0);
+      setTurnActiveRole(null);
       roomClientRef.current?.sendRetake(nextRoundId);
-      setStatus('Cleared! Start a new duo session whenever you are both ready.');
+      setStatus(
+        pairStyle === 'alternate'
+          ? myRole === 'host'
+            ? 'Cleared! Press Start when you are ready for Shot 1.'
+            : `Cleared! Waiting for ${partnerName} to start Shot 1.`
+          : 'Cleared! Start a new duo session whenever you are both ready.',
+      );
       return;
     }
 
@@ -1011,7 +1260,7 @@ export default function App() {
         ? 'Ready when you are. Start a new photo session!'
         : 'Enable your camera or upload photos to create a new keepsake.',
     );
-  }, [busy, cameraReady, isPaired]);
+  }, [busy, cameraReady, isPaired, myRole, pairStyle, partnerName]);
 
   const handleDownload = useCallback(async () => {
     if (filledCount === 0 || downloading) return;
@@ -1181,6 +1430,42 @@ export default function App() {
   const activeFilter = FILTER_MAP[filter];
   const displayOwnerName = account?.displayName || myName.trim() || 'Your';
 
+  // Take Turns derived state (no automatic advance — waits for active user to press Start)
+  const isTakeTurns = isPaired && pairStyle === 'alternate';
+  const currentTurnRole: MemberRole = turnShotIndex % 2 === 0 ? 'host' : 'guest';
+  const isTurnsComplete = isTakeTurns && turnShotIndex >= layoutCount;
+  const isMyTurnNow = isTakeTurns && !isTurnsComplete && currentTurnRole === myRole;
+  const isPartnerTurnNow = isTakeTurns && !isTurnsComplete && currentTurnRole !== myRole;
+  const showPartnerMain = isPartnerTurnNow;
+  const partnerVideoReady = Boolean(partnerCameraReady && remoteStream);
+  const showPartnerPip = isPaired && !showPartnerMain && partnerVideoReady;
+  const showSelfPip = showPartnerMain && cameraReady;
+  const displayTurnShotNum = Math.min(turnShotIndex + 1, layoutCount);
+  const videoFitClass =
+    cropMode === 'crop' ? 'object-cover object-[50%_26%]' : 'object-contain';
+
+  const startButtonDisabled = isTakeTurns
+    ? busy || isTurnsComplete || isPartnerTurnNow || !cameraReady
+    : (!cameraReady && !isPaired) || busy;
+
+  const startButtonLabel = isTakeTurns
+    ? busy
+      ? turnActiveRole === myRole
+        ? `Taking shot ${displayTurnShotNum}…`
+        : `${partnerName} is shooting…`
+      : isTurnsComplete
+        ? 'Strip complete — Retake'
+        : isPartnerTurnNow
+          ? `Waiting for ${partnerName}…`
+          : !cameraReady
+            ? 'Enable camera for your turn'
+            : `Start my turn (Shot ${displayTurnShotNum}/${layoutCount})`
+    : busy
+      ? 'Capturing…'
+      : isPaired
+        ? 'Start duo session'
+        : 'Start photo session';
+
   return (
     <>
       {/* Full-viewport softbox Ring Light overlay for dark rooms */}
@@ -1322,10 +1607,20 @@ export default function App() {
               <span className="flex items-center">
                 <i
                   className={`mr-[7px] inline-block h-[7px] w-[7px] rounded-full transition-colors ${
-                    cameraReady ? 'bg-live' : 'bg-muted/45'
+                    (showPartnerMain ? partnerVideoReady : cameraReady)
+                      ? 'bg-live'
+                      : 'bg-muted/45'
                   }`}
                 />
-                {isPaired ? 'YOUR CAMERA · PAIRED' : 'CAMERA PREVIEW'}
+                {showPartnerMain
+                  ? `${partnerName.toUpperCase()}'S TURN · LIVE`
+                  : isMyTurnNow
+                    ? `YOUR TURN · SHOT ${displayTurnShotNum}/${layoutCount}`
+                    : isTurnsComplete
+                      ? 'TAKE TURNS · COMPLETE'
+                      : isPaired
+                        ? 'YOUR CAMERA · PAIRED'
+                        : 'CAMERA PREVIEW'}
               </span>
               <div className="flex items-center gap-2.5">
                 <button
@@ -1345,20 +1640,60 @@ export default function App() {
             </div>
 
             <div className="relative grid aspect-[4/3] place-items-center overflow-hidden rounded-[7px] bg-booth-dark">
+              {/* Own live video (always mounted to preserve srcObject cleanly) */}
               <video
                 ref={videoRef}
                 autoPlay
                 playsInline
                 muted
                 style={previewVideoFilterStyle}
-                className={`h-full w-full ${
-                  cropMode === 'crop'
-                    ? 'object-cover object-[50%_26%]'
-                    : 'object-contain'
-                } ${activeFilter.className} ${cameraReady ? 'block' : 'hidden'} ${
-                  mirror ? '-scale-x-100' : ''
+                className={`${videoFitClass} ${activeFilter.className} ${mirror ? '-scale-x-100' : ''} ${
+                  showSelfPip
+                    ? 'absolute right-[10px] bottom-[10px] z-20 h-[25%] max-h-[108px] w-[25%] max-w-[144px] rounded-[6px] border-2 border-white/75 bg-booth-dark shadow-[0_6px_18px_rgba(0,0,0,0.45)]'
+                    : showPartnerMain || !cameraReady
+                      ? 'pointer-events-none absolute inset-0 h-full w-full opacity-0'
+                      : 'relative z-10 h-full w-full opacity-100'
                 }`}
               />
+
+              {/* Partner live video (always mounted to preserve srcObject cleanly) */}
+              <video
+                ref={partnerVideoRef}
+                autoPlay
+                playsInline
+                muted
+                style={partnerVideoFilterStyle}
+                className={`${videoFitClass} ${partnerActiveFilter.className} ${
+                  partnerLook.mirror ? '-scale-x-100' : ''
+                } ${
+                  showPartnerMain && partnerVideoReady
+                    ? 'relative z-10 h-full w-full opacity-100'
+                    : showPartnerPip
+                      ? 'absolute right-[10px] bottom-[10px] z-20 h-[25%] max-h-[108px] w-[25%] max-w-[144px] rounded-[6px] border-2 border-white/75 bg-booth-dark shadow-[0_6px_18px_rgba(0,0,0,0.45)]'
+                      : 'pointer-events-none absolute inset-0 h-full w-full opacity-0'
+                }`}
+              />
+
+              {/* Corner PiP name label */}
+              {(showPartnerPip || showSelfPip) && (
+                <span className="pointer-events-none absolute right-[16px] bottom-[15px] z-30 rounded-[3px] bg-ink/75 px-1.5 py-0.5 font-mono text-[8px] tracking-[0.8px] text-white uppercase">
+                  {showSelfPip ? 'You' : partnerName}
+                </span>
+              )}
+
+              {/* Subtle status badge inside viewfinder for Take Turns */}
+              {isTakeTurns && !isTurnsComplete && (
+                <div className="pointer-events-none absolute top-[12px] left-1/2 z-30 -translate-x-1/2 rounded-full border border-white/25 bg-ink/75 px-3 py-1 font-mono text-[9px] tracking-[0.7px] whitespace-nowrap text-white backdrop-blur-xs">
+                  {busy
+                    ? turnActiveRole === myRole
+                      ? `YOUR SHOT ${displayTurnShotNum}/${layoutCount} · SMILE!`
+                      : `${partnerName.toUpperCase()} IS TAKING SHOT ${displayTurnShotNum}`
+                    : isPartnerTurnNow
+                      ? `WAITING FOR ${partnerName.toUpperCase()} TO PRESS START`
+                      : `YOUR TURN · PRESS START WHEN READY`}
+                </div>
+              )}
+
               <canvas ref={captureCanvasRef} className="hidden" />
               <canvas ref={syncCanvasRef} className="hidden" />
               <input
@@ -1371,8 +1706,24 @@ export default function App() {
                 aria-label="Upload photos for strip"
               />
 
-              {!cameraReady && (
-                <div className="flex flex-col items-center justify-center gap-[7px] px-6 text-center text-[#e8ded2]">
+              {showPartnerMain && !partnerVideoReady && (
+                <div className="relative z-10 flex flex-col items-center justify-center gap-[7px] px-6 text-center text-[#e8ded2]">
+                  <div className="text-[42px] leading-none text-accent">◎</div>
+                  <strong className="text-[14px] font-semibold">
+                    {partnerCameraReady
+                      ? `Connecting ${partnerName}'s live video…`
+                      : `${partnerName}'s camera is off`}
+                  </strong>
+                  <span className="text-[11px] text-[#b9afa4]">
+                    {partnerCameraReady
+                      ? `Waiting for ${partnerName} to press Start on Shot ${displayTurnShotNum}.`
+                      : `Once ${partnerName} enables their camera, you'll see them live here.`}
+                  </span>
+                </div>
+              )}
+
+              {!showPartnerMain && !cameraReady && (
+                <div className="relative z-10 flex flex-col items-center justify-center gap-[7px] px-6 text-center text-[#e8ded2]">
                   <div className="text-[45px] leading-none text-accent">◎</div>
                   <strong className="text-[14px] font-semibold">Your camera goes here</strong>
                   <span className="text-[11px] text-[#b9afa4]">Allow camera access to begin</span>
@@ -1393,13 +1744,13 @@ export default function App() {
                 <div
                   key={flashTick}
                   aria-hidden="true"
-                  className="animate-shutter-flash pointer-events-none absolute inset-0 bg-white"
+                  className="animate-shutter-flash pointer-events-none absolute inset-0 z-30 bg-white"
                 />
               )}
 
               <div
                 aria-live="polite"
-                className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center"
               >
                 {countdownText && (
                   <span
@@ -1411,10 +1762,10 @@ export default function App() {
                 )}
               </div>
 
-              <div className="pointer-events-none absolute top-[12px] left-[12px] h-[17px] w-[17px] border-t border-l border-white/55" />
-              <div className="pointer-events-none absolute top-[12px] right-[12px] h-[17px] w-[17px] border-t border-r border-white/55" />
-              <div className="pointer-events-none absolute bottom-[12px] left-[12px] h-[17px] w-[17px] border-b border-l border-white/55" />
-              <div className="pointer-events-none absolute right-[12px] bottom-[12px] h-[17px] w-[17px] border-r border-b border-white/55" />
+              <div className="pointer-events-none absolute top-[12px] left-[12px] z-20 h-[17px] w-[17px] border-t border-l border-white/55" />
+              <div className="pointer-events-none absolute top-[12px] right-[12px] z-20 h-[17px] w-[17px] border-t border-r border-white/55" />
+              <div className="pointer-events-none absolute bottom-[12px] left-[12px] z-20 h-[17px] w-[17px] border-b border-l border-white/55" />
+              <div className="pointer-events-none absolute right-[12px] bottom-[12px] z-20 h-[17px] w-[17px] border-r border-b border-white/55" />
             </div>
 
             {/* Lighting / Brightness helper bar */}
@@ -1538,16 +1889,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void startSession()}
-                  disabled={(!cameraReady && !isPaired) || busy}
+                  disabled={startButtonDisabled}
                   className="flex flex-1 cursor-pointer items-center justify-between rounded-[5px] border-0 bg-accent px-[11px] py-[12px] font-sans text-[12px] font-semibold text-white transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 md:px-[15px]"
                 >
-                  <span>
-                    {busy
-                      ? 'Capturing…'
-                      : isPaired
-                        ? 'Start duo session'
-                        : 'Start photo session'}
-                  </span>
+                  <span>{startButtonLabel}</span>
                   <span>↗</span>
                 </button>
               </div>

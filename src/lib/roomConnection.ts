@@ -1,5 +1,5 @@
-import Peer, { type DataConnection } from 'peerjs';
-import type { BoothConfig, MemberRole, PairFrame } from './types';
+import Peer, { type DataConnection, type MediaConnection } from 'peerjs';
+import type { BoothConfig, MemberRole, PairFrame, PartnerLook } from './types';
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'little-moments-booth-';
@@ -54,8 +54,16 @@ export type RoomWireMessage =
       config?: BoothConfig;
     }
   | { type: 'camera'; ready: boolean }
+  | { type: 'look'; look: PartnerLook }
   | { type: 'config'; config: BoothConfig }
   | { type: 'start-round'; roundId: string; delayMs: number; timerSeconds?: number }
+  | {
+      type: 'turn-start';
+      roundId: string;
+      shotIndex: number;
+      role: MemberRole;
+      timerSeconds: number;
+    }
   | { type: 'retake'; roundId: string }
   | {
       type: 'chat';
@@ -90,8 +98,11 @@ export interface RoomCallbacks {
   onWaiting?: (code: string) => void;
   onConnected?: (partnerName: string, partnerCameraReady: boolean, config?: BoothConfig) => void;
   onPartnerCamera?: (ready: boolean) => void;
+  onPartnerLook?: (look: PartnerLook) => void;
+  onRemoteStream?: (stream: MediaStream | null) => void;
   onConfig?: (config: BoothConfig) => void;
   onStartRound?: (roundId: string, delayMs: number, timerSeconds?: number) => void;
+  onTurnStart?: (roundId: string, shotIndex: number, role: MemberRole, timerSeconds: number) => void;
   onRetake?: (roundId: string) => void;
   onChat?: (msg: { id: string; sender: string; role: MemberRole; text: string; timestamp: number }) => void;
   onTyping?: (isTyping: boolean) => void;
@@ -112,6 +123,12 @@ const PEER_CONFIG = {
 export class BoothRoomClient {
   private peer: Peer | null = null;
   private conn: DataConnection | null = null;
+  private mediaCall: MediaConnection | null = null;
+  private localStream: MediaStream | null = null;
+  private partnerPeerId: string | null = null;
+  private role: MemberRole = 'host';
+  private guestCallTimer: number | null = null;
+  private hasSentStreamInActiveCall = false;
   private pending = new Map<string, PendingTransfer>();
   private closed = false;
   private callbacks: RoomCallbacks;
@@ -133,9 +150,11 @@ export class BoothRoomClient {
     this.destroy();
     this.closed = false;
 
+    this.role = 'host';
     const code = generateRoomCode();
     const peer = new Peer(`${PEER_PREFIX}${code}`, PEER_CONFIG);
     this.peer = peer;
+    this.attachMediaHandler(peer);
 
     peer.on('open', () => {
       if (this.closed) return;
@@ -183,8 +202,10 @@ export class BoothRoomClient {
       return;
     }
 
+    this.role = 'guest';
     const peer = new Peer(PEER_CONFIG);
     this.peer = peer;
+    this.attachMediaHandler(peer);
 
     peer.on('open', () => {
       if (this.closed) return;
@@ -205,8 +226,91 @@ export class BoothRoomClient {
     });
   }
 
+  private attachMediaHandler(peer: Peer): void {
+    peer.on('call', (incomingCall) => {
+      if (this.closed) {
+        incomingCall.close();
+        return;
+      }
+      // Answer with local stream if camera is active; otherwise receive-only
+      const answeringWithStream = Boolean(this.localStream);
+      try {
+        if (this.localStream) {
+          incomingCall.answer(this.localStream);
+        } else {
+          incomingCall.answer();
+        }
+      } catch {
+        return;
+      }
+      this.clearGuestCallTimer();
+      this.bindMediaCall(incomingCall, answeringWithStream);
+    });
+  }
+
+  private bindMediaCall(call: MediaConnection, sentLocalStream: boolean): void {
+    const previous = this.mediaCall;
+    this.mediaCall = call;
+    this.hasSentStreamInActiveCall = sentLocalStream;
+
+    if (previous && previous !== call) {
+      try {
+        previous.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+
+    call.on('stream', (remoteStream) => {
+      if (this.closed || this.mediaCall !== call) return;
+      this.callbacks.onRemoteStream?.(remoteStream);
+    });
+
+    call.on('close', () => {
+      if (this.closed || this.mediaCall !== call) return;
+      this.mediaCall = null;
+      this.hasSentStreamInActiveCall = false;
+      this.callbacks.onRemoteStream?.(null);
+    });
+
+    call.on('error', () => {
+      if (this.closed || this.mediaCall !== call) return;
+      this.mediaCall = null;
+      this.hasSentStreamInActiveCall = false;
+      this.callbacks.onRemoteStream?.(null);
+    });
+  }
+
+  private callPartnerWithLocalStream(): void {
+    if (
+      this.closed ||
+      !this.peer ||
+      !this.partnerPeerId ||
+      !this.localStream ||
+      !this.conn?.open
+    ) {
+      return;
+    }
+    try {
+      const call = this.peer.call(this.partnerPeerId, this.localStream);
+      if (call) {
+        this.bindMediaCall(call, true);
+      }
+    } catch {
+      // ignore transient media errors; DataChannel pairing continues working
+    }
+  }
+
+  private clearGuestCallTimer(): void {
+    if (this.guestCallTimer !== null) {
+      window.clearTimeout(this.guestCallTimer);
+      this.guestCallTimer = null;
+    }
+  }
+
   private attachConnection(conn: DataConnection, onOpen: () => void): void {
     this.conn = conn;
+    this.partnerPeerId = conn.peer;
     this.pending.clear();
 
     conn.on('open', () => {
@@ -221,8 +325,11 @@ export class BoothRoomClient {
 
     conn.on('close', () => {
       if (this.closed) return;
+      this.clearGuestCallTimer();
       this.conn = null;
+      this.partnerPeerId = null;
       this.pending.clear();
+      this.closeMediaCall();
       this.callbacks.onPartnerLeft?.();
     });
 
@@ -236,11 +343,41 @@ export class BoothRoomClient {
     if (!msg || typeof msg !== 'object' || !('type' in msg)) return;
 
     if (msg.type === 'hello') {
-      this.callbacks.onConnected?.(msg.name || 'Friend', Boolean(msg.cameraReady), msg.config);
+      const partnerCamReady = Boolean(msg.cameraReady);
+      this.callbacks.onConnected?.(msg.name || 'Friend', partnerCamReady, msg.config);
+      // Glare-free live video call initiation:
+      // Host initiates right away if local camera is on; guest waits briefly if host already has camera on.
+      if (this.localStream) {
+        if (this.role === 'host' || !partnerCamReady) {
+          this.callPartnerWithLocalStream();
+        } else {
+          this.clearGuestCallTimer();
+          this.guestCallTimer = window.setTimeout(() => {
+            this.guestCallTimer = null;
+            if (!this.closed && this.localStream && !this.hasSentStreamInActiveCall) {
+              this.callPartnerWithLocalStream();
+            }
+          }, 850);
+        }
+      }
       return;
     }
     if (msg.type === 'camera') {
-      this.callbacks.onPartnerCamera?.(Boolean(msg.ready));
+      const ready = Boolean(msg.ready);
+      this.callbacks.onPartnerCamera?.(ready);
+      if (!ready) {
+        this.callbacks.onRemoteStream?.(null);
+      }
+      return;
+    }
+    if (msg.type === 'look') {
+      if (msg.look && typeof msg.look === 'object') {
+        this.callbacks.onPartnerLook?.({
+          filter: String(msg.look.filter || 'normal'),
+          mirror: Boolean(msg.look.mirror),
+          brightnessBoost: Math.max(-20, Math.min(45, Number(msg.look.brightnessBoost) || 0)),
+        });
+      }
       return;
     }
     if (msg.type === 'config') {
@@ -253,6 +390,13 @@ export class BoothRoomClient {
         Math.max(1200, Math.min(11000, msg.delayMs)),
         msg.timerSeconds,
       );
+      return;
+    }
+    if (msg.type === 'turn-start') {
+      const shotIndex = Math.max(0, Math.min(15, Number(msg.shotIndex) || 0));
+      const role: MemberRole = msg.role === 'guest' ? 'guest' : 'host';
+      const timerSeconds = Math.max(3, Math.min(10, Number(msg.timerSeconds) || 3));
+      this.callbacks.onTurnStart?.(msg.roundId, shotIndex, role, timerSeconds);
       return;
     }
     if (msg.type === 'retake') {
@@ -312,8 +456,24 @@ export class BoothRoomClient {
     }
   }
 
+  public setLocalStream(stream: MediaStream | null): void {
+    this.localStream = stream;
+    if (!stream) {
+      this.hasSentStreamInActiveCall = false;
+      return;
+    }
+    // Whenever camera turns on or switches (front/back), start a fresh call carrying the new track
+    if (this.conn?.open && this.partnerPeerId) {
+      this.callPartnerWithLocalStream();
+    }
+  }
+
   public sendCameraReady(ready: boolean): void {
     this.sendRaw({ type: 'camera', ready });
+  }
+
+  public sendLook(look: PartnerLook): void {
+    this.sendRaw({ type: 'look', look });
   }
 
   public sendConfig(config: BoothConfig): void {
@@ -322,6 +482,15 @@ export class BoothRoomClient {
 
   public sendStartRound(roundId: string, delayMs = 2400, timerSeconds = 3): void {
     this.sendRaw({ type: 'start-round', roundId, delayMs, timerSeconds });
+  }
+
+  public sendTurnStart(
+    roundId: string,
+    shotIndex: number,
+    role: MemberRole,
+    timerSeconds: number,
+  ): void {
+    this.sendRaw({ type: 'turn-start', roundId, shotIndex, role, timerSeconds });
   }
 
   public sendRetake(roundId: string): void {
@@ -375,9 +544,32 @@ export class BoothRoomClient {
     this.destroy();
   }
 
+  private closeMediaCall(): void {
+    const call = this.mediaCall;
+    this.mediaCall = null;
+    this.hasSentStreamInActiveCall = false;
+    try {
+      call?.close();
+    } catch {
+      // ignore close errors
+    }
+    this.callbacks.onRemoteStream?.(null);
+  }
+
   public destroy(): void {
     this.closed = true;
+    this.clearGuestCallTimer();
     this.pending.clear();
+    this.partnerPeerId = null;
+    this.localStream = null;
+    const call = this.mediaCall;
+    this.mediaCall = null;
+    this.hasSentStreamInActiveCall = false;
+    try {
+      call?.close();
+    } catch {
+      // ignore close errors
+    }
     try {
       this.conn?.close();
     } catch {

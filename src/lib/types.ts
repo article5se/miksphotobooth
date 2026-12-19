@@ -43,6 +43,12 @@ export interface PairFrame {
   imageData: string;
 }
 
+export interface PartnerLook {
+  filter: string;
+  mirror: boolean;
+  brightnessBoost: number;
+}
+
 export type RoomState = 'idle' | 'creating' | 'waiting' | 'joining' | 'connected';
 
 export interface ChatMessage {
