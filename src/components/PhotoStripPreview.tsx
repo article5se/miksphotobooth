@@ -207,6 +207,8 @@ interface PhotoStripPreviewProps {
   canRetakeSingle?: boolean;
   retakingSlot?: number | null;
   onRetakeSlot?: (index: number) => void;
+  choosingSlot?: boolean;
+  onSelectSlot?: (index: number) => void;
 }
 
 export function PhotoStripPreview({
@@ -226,6 +228,8 @@ export function PhotoStripPreview({
   canRetakeSingle = false,
   retakingSlot = null,
   onRetakeSlot,
+  choosingSlot = false,
+  onSelectSlot,
 }: PhotoStripPreviewProps) {
   const theme = DESIGN_STYLES[designId];
   const isGrid = layoutCount === 4 || layoutCount === 6 || layoutCount === 8;
@@ -246,7 +250,7 @@ export function PhotoStripPreview({
 
   const content = (
     <>
-      {!hasAnyPhoto ? (
+      {!hasAnyPhoto && !choosingSlot ? (
         <div
           className={`flex flex-col items-center justify-center gap-[8px] px-2 text-center ${
             isSingle ? 'aspect-[4/3]' : 'min-h-[215px]'
@@ -270,8 +274,21 @@ export function PhotoStripPreview({
 
             if (useDuoSplit) {
               const hasEither = Boolean(slot.left || slot.right);
+              const duoInteractive = Boolean(choosingSlot && onSelectSlot);
+
               if (!hasEither) {
-                return (
+                return duoInteractive ? (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => onSelectSlot?.(idx)}
+                    aria-label={`Place duo photo in slot ${idx + 1}`}
+                    className={`flex aspect-[8/3] w-full cursor-pointer flex-col items-center justify-center gap-0.5 border-2 border-dashed border-accent bg-accent/15 font-mono text-[8px] font-semibold tracking-[0.6px] text-accent transition-all hover:scale-[1.02] hover:bg-accent/25 ${radiusClass}`}
+                  >
+                    <span>0{idx + 1}</span>
+                    <span className="text-[7px] uppercase">Tap to place</span>
+                  </button>
+                ) : (
                   <div
                     key={idx}
                     className={`flex aspect-[8/3] w-full items-center justify-center font-mono text-[8px] ${radiusClass} ${theme.emptySlot}`}
@@ -283,7 +300,9 @@ export function PhotoStripPreview({
               return (
                 <div
                   key={idx}
-                  className={`relative grid aspect-[8/3] w-full grid-cols-2 gap-[2px] overflow-hidden ${radiusClass} ${theme.seam}`}
+                  className={`group relative grid aspect-[8/3] w-full grid-cols-2 gap-[2px] overflow-hidden ${radiusClass} ${theme.seam} ${
+                    duoInteractive ? 'ring-2 ring-accent' : ''
+                  }`}
                 >
                   {slot.left ? (
                     <div
@@ -319,13 +338,36 @@ export function PhotoStripPreview({
                       …
                     </div>
                   )}
+                  {duoInteractive && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectSlot?.(idx)}
+                      aria-label={`Replace duo photo in slot ${idx + 1}`}
+                      className="absolute inset-0 flex cursor-pointer items-center justify-center border-0 bg-ink/45 font-mono text-[8px] font-semibold tracking-[0.8px] text-white transition-colors hover:bg-ink/60"
+                    >
+                      <span className="rounded bg-accent px-1.5 py-0.5">REPLACE 0{idx + 1}</span>
+                    </button>
+                  )}
                 </div>
               );
             }
 
             const src = slot.left || slot.right;
+            const slotInteractive = Boolean(choosingSlot && onSelectSlot);
+
             if (!src) {
-              return (
+              return slotInteractive ? (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => onSelectSlot?.(idx)}
+                  aria-label={`Place photo in slot ${idx + 1}`}
+                  className={`flex aspect-[4/3] w-full cursor-pointer flex-col items-center justify-center gap-0.5 border-2 border-dashed border-accent bg-accent/15 font-mono text-[8px] font-semibold tracking-[0.6px] text-accent transition-all hover:scale-[1.02] hover:bg-accent/25 ${radiusClass}`}
+                >
+                  <span>0{idx + 1}</span>
+                  <span className="text-[7px] uppercase">Tap to place</span>
+                </button>
+              ) : (
                 <div
                   key={idx}
                   className={`flex aspect-[4/3] w-full items-center justify-center font-mono text-[8px] ${radiusClass} ${theme.emptySlot}`}
@@ -341,7 +383,7 @@ export function PhotoStripPreview({
               <div
                 key={`${idx}-${src.slice(-18)}`}
                 className={`group relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden ${radiusClass} ${theme.slot} ${
-                  isRetaking ? 'ring-2 ring-accent' : ''
+                  isRetaking || slotInteractive ? 'ring-2 ring-accent' : ''
                 }`}
               >
                 <img
@@ -349,19 +391,31 @@ export function PhotoStripPreview({
                   alt={`Photo booth snapshot ${idx + 1}`}
                   className={`animate-photo-develop block ${imgFitClass}`}
                 />
-                {canRetakeSingle && onRetakeSlot && (
+                {slotInteractive ? (
                   <button
                     type="button"
-                    onClick={() => onRetakeSlot(idx)}
-                    title={`Retake shot ${idx + 1}`}
-                    aria-label={`Retake shot ${idx + 1}`}
-                    className="absolute inset-0 flex cursor-pointer items-center justify-center border-0 bg-ink/45 font-mono text-[9px] font-medium tracking-[0.8px] text-white opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
+                    onClick={() => onSelectSlot?.(idx)}
+                    aria-label={`Replace photo in slot ${idx + 1}`}
+                    className="absolute inset-0 flex cursor-pointer items-center justify-center border-0 bg-ink/45 font-mono text-[8px] font-semibold tracking-[0.8px] text-white transition-colors hover:bg-ink/60"
                   >
-                    <span className="flex items-center gap-1 rounded bg-ink/80 px-2 py-1">
-                      <RotateCcw size={10} />
-                      RETAKE
-                    </span>
+                    <span className="rounded bg-accent px-1.5 py-0.5">REPLACE 0{idx + 1}</span>
                   </button>
+                ) : (
+                  canRetakeSingle &&
+                  onRetakeSlot && (
+                    <button
+                      type="button"
+                      onClick={() => onRetakeSlot(idx)}
+                      title={`Retake shot ${idx + 1}`}
+                      aria-label={`Retake shot ${idx + 1}`}
+                      className="absolute inset-0 flex cursor-pointer items-center justify-center border-0 bg-ink/45 font-mono text-[9px] font-medium tracking-[0.8px] text-white opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
+                    >
+                      <span className="flex items-center gap-1 rounded bg-ink/80 px-2 py-1">
+                        <RotateCcw size={10} />
+                        RETAKE
+                      </span>
+                    </button>
+                  )
                 )}
               </div>
             );
@@ -369,7 +423,7 @@ export function PhotoStripPreview({
         </div>
       )}
 
-      {(hasAnyPhoto || isSingle || theme.instant) && (
+      {(hasAnyPhoto || choosingSlot || isSingle || theme.instant) && (
         <div className="pt-[4px] text-center">
           <div
             className={`truncate ${

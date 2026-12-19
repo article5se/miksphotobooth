@@ -1,5 +1,5 @@
 import Peer, { type DataConnection, type MediaConnection } from 'peerjs';
-import type { BoothConfig, MemberRole, PairFrame, PartnerLook } from './types';
+import type { BoothConfig, FramePurpose, MemberRole, PairFrame, PartnerLook } from './types';
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'little-moments-booth-';
@@ -57,6 +57,9 @@ export type RoomWireMessage =
   | { type: 'look'; look: PartnerLook }
   | { type: 'config'; config: BoothConfig }
   | { type: 'start-round'; roundId: string; delayMs: number; timerSeconds?: number }
+  | { type: 'duo-capture'; captureId: string; timerSeconds: number }
+  | { type: 'duo-place'; captureId: string; slotIndex: number }
+  | { type: 'duo-retake'; captureId: string }
   | {
       type: 'turn-start';
       roundId: string;
@@ -64,6 +67,14 @@ export type RoomWireMessage =
       role: MemberRole;
       timerSeconds: number;
     }
+  | {
+      type: 'turn-place';
+      captureId: string;
+      role: MemberRole;
+      slotIndex: number;
+      nextRole: MemberRole;
+    }
+  | { type: 'turn-retake'; captureId: string }
   | { type: 'retake'; roundId: string }
   | {
       type: 'chat';
@@ -81,6 +92,7 @@ export type RoomWireMessage =
       shotIndex: number;
       role: MemberRole;
       totalChunks: number;
+      purpose?: FramePurpose;
     }
   | { type: 'frame-chunk'; transferId: string; index: number; data: string }
   | { type: 'frame-end'; transferId: string }
@@ -92,6 +104,7 @@ interface PendingTransfer {
   role: MemberRole;
   totalChunks: number;
   chunks: string[];
+  purpose: FramePurpose;
 }
 
 export interface RoomCallbacks {
@@ -102,7 +115,12 @@ export interface RoomCallbacks {
   onRemoteStream?: (stream: MediaStream | null) => void;
   onConfig?: (config: BoothConfig) => void;
   onStartRound?: (roundId: string, delayMs: number, timerSeconds?: number) => void;
+  onDuoCapture?: (captureId: string, timerSeconds: number) => void;
+  onDuoPlace?: (captureId: string, slotIndex: number) => void;
+  onDuoRetake?: (captureId: string) => void;
   onTurnStart?: (roundId: string, shotIndex: number, role: MemberRole, timerSeconds: number) => void;
+  onTurnPlace?: (captureId: string, role: MemberRole, slotIndex: number, nextRole: MemberRole) => void;
+  onTurnRetake?: (captureId: string) => void;
   onRetake?: (roundId: string) => void;
   onChat?: (msg: { id: string; sender: string; role: MemberRole; text: string; timestamp: number }) => void;
   onTyping?: (isTyping: boolean) => void;
@@ -392,11 +410,36 @@ export class BoothRoomClient {
       );
       return;
     }
+    if (msg.type === 'duo-capture') {
+      const timerSeconds = Math.max(3, Math.min(10, Number(msg.timerSeconds) || 3));
+      this.callbacks.onDuoCapture?.(String(msg.captureId || ''), timerSeconds);
+      return;
+    }
+    if (msg.type === 'duo-place') {
+      const slotIndex = Math.max(0, Math.min(15, Number(msg.slotIndex) || 0));
+      this.callbacks.onDuoPlace?.(String(msg.captureId || ''), slotIndex);
+      return;
+    }
+    if (msg.type === 'duo-retake') {
+      this.callbacks.onDuoRetake?.(String(msg.captureId || ''));
+      return;
+    }
     if (msg.type === 'turn-start') {
       const shotIndex = Math.max(0, Math.min(15, Number(msg.shotIndex) || 0));
       const role: MemberRole = msg.role === 'guest' ? 'guest' : 'host';
       const timerSeconds = Math.max(3, Math.min(10, Number(msg.timerSeconds) || 3));
       this.callbacks.onTurnStart?.(msg.roundId, shotIndex, role, timerSeconds);
+      return;
+    }
+    if (msg.type === 'turn-place') {
+      const role: MemberRole = msg.role === 'guest' ? 'guest' : 'host';
+      const nextRole: MemberRole = msg.nextRole === 'guest' ? 'guest' : 'host';
+      const slotIndex = Math.max(0, Math.min(15, Number(msg.slotIndex) || 0));
+      this.callbacks.onTurnPlace?.(String(msg.captureId || ''), role, slotIndex, nextRole);
+      return;
+    }
+    if (msg.type === 'turn-retake') {
+      this.callbacks.onTurnRetake?.(String(msg.captureId || ''));
       return;
     }
     if (msg.type === 'retake') {
@@ -421,12 +464,15 @@ export class BoothRoomClient {
     }
     if (msg.type === 'frame-start') {
       if (msg.totalChunks > 80) return; // safety cap
+      const purpose: FramePurpose =
+        msg.purpose === 'pending-duo' || msg.purpose === 'pending-turn' ? msg.purpose : 'placed';
       this.pending.set(msg.transferId, {
         roundId: msg.roundId,
         shotIndex: msg.shotIndex,
         role: msg.role,
         totalChunks: msg.totalChunks,
         chunks: new Array<string>(msg.totalChunks).fill(''),
+        purpose,
       });
       return;
     }
@@ -447,6 +493,7 @@ export class BoothRoomClient {
           shotIndex: transfer.shotIndex,
           role: transfer.role,
           imageData,
+          purpose: transfer.purpose,
         });
       }
       return;
@@ -484,6 +531,18 @@ export class BoothRoomClient {
     this.sendRaw({ type: 'start-round', roundId, delayMs, timerSeconds });
   }
 
+  public sendDuoCapture(captureId: string, timerSeconds: number): void {
+    this.sendRaw({ type: 'duo-capture', captureId, timerSeconds });
+  }
+
+  public sendDuoPlace(captureId: string, slotIndex: number): void {
+    this.sendRaw({ type: 'duo-place', captureId, slotIndex });
+  }
+
+  public sendDuoRetake(captureId: string): void {
+    this.sendRaw({ type: 'duo-retake', captureId });
+  }
+
   public sendTurnStart(
     roundId: string,
     shotIndex: number,
@@ -491,6 +550,19 @@ export class BoothRoomClient {
     timerSeconds: number,
   ): void {
     this.sendRaw({ type: 'turn-start', roundId, shotIndex, role, timerSeconds });
+  }
+
+  public sendTurnPlace(
+    captureId: string,
+    role: MemberRole,
+    slotIndex: number,
+    nextRole: MemberRole,
+  ): void {
+    this.sendRaw({ type: 'turn-place', captureId, role, slotIndex, nextRole });
+  }
+
+  public sendTurnRetake(captureId: string): void {
+    this.sendRaw({ type: 'turn-retake', captureId });
   }
 
   public sendRetake(roundId: string): void {
@@ -511,7 +583,13 @@ export class BoothRoomClient {
     this.sendRaw({ type: 'typing', isTyping });
   }
 
-  public sendFrame(roundId: string, shotIndex: number, role: MemberRole, imageData: string): void {
+  public sendFrame(
+    roundId: string,
+    shotIndex: number,
+    role: MemberRole,
+    imageData: string,
+    purpose: FramePurpose = 'placed',
+  ): void {
     if (!this.conn || !this.conn.open) return;
     const transferId = `${roundId}_${shotIndex}_${role}_${Math.random().toString(36).slice(2, 7)}`;
     const totalChunks = Math.ceil(imageData.length / CHUNK_SIZE);
@@ -523,6 +601,7 @@ export class BoothRoomClient {
       shotIndex,
       role,
       totalChunks,
+      purpose,
     });
 
     for (let i = 0; i < totalChunks; i += 1) {

@@ -36,11 +36,14 @@ export interface BoothConfig {
   showDate: boolean;
 }
 
+export type FramePurpose = 'placed' | 'pending-duo' | 'pending-turn';
+
 export interface PairFrame {
   roundId: string;
   shotIndex: number;
   role: MemberRole;
   imageData: string;
+  purpose?: FramePurpose;
 }
 
 export interface PartnerLook {

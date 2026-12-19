@@ -198,12 +198,34 @@ export default function App() {
   const [chatOpen, setChatOpen] = useState(true);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  // Paired frame stores & manual Take Turns progress
+  // Paired frame stores & manual review/slot-picking state
   const [pairRoundId, setPairRoundId] = useState('');
   const [hostPairPhotos, setHostPairPhotos] = useState<Record<number, string>>({});
   const [guestPairPhotos, setGuestPairPhotos] = useState<Record<number, string>>({});
-  const [turnShotIndex, setTurnShotIndex] = useState(0);
+  const [turnPhotos, setTurnPhotos] = useState<Record<number, string>>({});
+  const [turnNextRole, setTurnNextRole] = useState<MemberRole>('host');
   const [turnActiveRole, setTurnActiveRole] = useState<MemberRole | null>(null);
+  const [pendingDuo, setPendingDuo] = useState<{
+    captureId: string;
+    host?: string;
+    guest?: string;
+  } | null>(null);
+  const [pendingTurn, setPendingTurn] = useState<{
+    captureId: string;
+    role: MemberRole;
+    imageData?: string;
+  } | null>(null);
+
+  const pendingDuoRef = useRef<{
+    captureId: string;
+    host?: string;
+    guest?: string;
+  } | null>(null);
+  const pendingTurnRef = useRef<{
+    captureId: string;
+    role: MemberRole;
+    imageData?: string;
+  } | null>(null);
 
   // Camera, lighting & booth state
   const [cameraReady, setCameraReady] = useState(false);
@@ -224,8 +246,9 @@ export default function App() {
   const [caption, setCaption] = useState('MIKSPHOTOBOOTH ✳');
   const [showDate, setShowDate] = useState(true);
 
-  // Solo captured photos & single-frame retake
-  const [soloPhotos, setSoloPhotos] = useState<string[]>([]);
+  // Solo captured photos (slot-indexed) & pending single shot
+  const [soloPhotos, setSoloPhotos] = useState<Record<number, string>>({});
+  const [pendingSoloShot, setPendingSoloShot] = useState<string | null>(null);
   const [retakingSlot, setRetakingSlot] = useState<number | null>(null);
 
   // Session feedback state
@@ -236,10 +259,18 @@ export default function App() {
   const [countdownTick, setCountdownTick] = useState(0);
   const [flashTick, setFlashTick] = useState(0);
   const [status, setStatus] = useState(
-    'Ready to snap solo or share a room code to shoot & chat live with a friend.',
+    'Ready to snap! Press Capture for each photo, then retake or pick which grid slot to place it in.',
   );
 
   const isPaired = roomState === 'connected';
+
+  useEffect(() => {
+    pendingDuoRef.current = pendingDuo;
+  }, [pendingDuo]);
+
+  useEffect(() => {
+    pendingTurnRef.current = pendingTurn;
+  }, [pendingTurn]);
 
   // Keep refs synchronized for async loops & WebRTC callbacks
   useEffect(() => {
@@ -383,7 +414,6 @@ export default function App() {
 
   const applyRemoteConfig = useCallback((cfg: BoothConfig) => {
     setLayoutCount(cfg.layoutCount);
-    setTurnShotIndex((prev) => Math.min(prev, cfg.layoutCount));
     setDesignId(cfg.designId);
     setPairStyle(cfg.pairStyle);
     setStickerId(cfg.stickerId ?? 'none');
@@ -393,113 +423,78 @@ export default function App() {
     setShowDate(Boolean(cfg.showDate));
   }, []);
 
-  // Run synchronized paired capture loop
-  const executePairedRound = useCallback(
-    async (roundId: string, initialDelayMs: number, syncedTimerSeconds?: number) => {
+  // Run a SINGLE synchronized Side-by-Side duo capture (never auto-loops; pauses for Retake / Choose Grid Slot)
+  const executeDuoSingleCapture = useCallback(
+    async (captureId: string, syncedTimerSeconds?: number) => {
       const token = sessionTokenRef.current + 1;
       sessionTokenRef.current = token;
 
-      const totalShots = layoutCountRef.current;
       const role = myRoleRef.current;
-      const style = pairStyleRef.current;
       const seconds = Math.max(3, Math.min(10, syncedTimerSeconds ?? timerSecondsRef.current));
 
-      setPairRoundId(roundId);
-      activeRoundRef.current = roundId;
-      setHostPairPhotos({});
-      setGuestPairPhotos({});
+      setPendingDuo((prev) =>
+        prev && prev.captureId === captureId ? prev : { captureId },
+      );
       setBusy(true);
-      setStatus(`Paired shoot starting! ${totalShots} synchronized shots.`);
+      setStatus('Pose together! Capturing your side-by-side shot…');
 
       try {
-        for (let shot = 0; shot < totalShots; shot += 1) {
+        for (let n = seconds; n >= 1; n -= 1) {
           if (sessionTokenRef.current !== token) return;
+          setCountdownText(String(n));
+          setCountdownTick((t) => t + 1);
+          if (soundEnabledRef.current && n <= 3) {
+            playCountdownBeep(n === 1);
+          }
+          await wait(850);
+        }
 
-          const myTurn =
-            style === 'duo' ||
-            (style === 'alternate' &&
-              ((role === 'host' && shot % 2 === 0) ||
-                (role === 'guest' && shot % 2 === 1)));
+        if (sessionTokenRef.current !== token) return;
+        setCountdownText('✳');
+        setCountdownTick((t) => t + 1);
+        setFlashTick((t) => t + 1);
+        if (soundEnabledRef.current) {
+          playShutterClick();
+        }
 
-          setStatus(
-            style === 'duo'
-              ? `Shot ${shot + 1} of ${totalShots} — pose together!`
-              : myTurn
-                ? `Shot ${shot + 1} of ${totalShots} — your turn!`
-                : `Shot ${shot + 1} of ${totalShots} — partner's turn…`,
+        if (
+          cameraReadyRef.current &&
+          videoRef.current &&
+          captureCanvasRef.current &&
+          syncCanvasRef.current
+        ) {
+          const highRes = captureVideoFrame(
+            videoRef.current,
+            captureCanvasRef.current,
+            filterRef.current,
+            mirrorRef.current,
+            960,
+            0.92,
+            brightnessRef.current,
+          );
+          const syncJpeg = capturePairSyncFrame(
+            videoRef.current,
+            syncCanvasRef.current,
+            filterRef.current,
+            mirrorRef.current,
+            brightnessRef.current,
           );
 
-          const shotDurationMs = shot === 0 ? Math.max(1500, initialDelayMs) : seconds * 850;
-          const stepMs = Math.max(280, shotDurationMs / seconds);
-
-          for (let n = seconds; n >= 1; n -= 1) {
-            if (sessionTokenRef.current !== token) return;
-            setCountdownText(String(n));
-            setCountdownTick((t) => t + 1);
-            if (soundEnabledRef.current && n <= 3) {
-              playCountdownBeep(n === 1);
-            }
-            await wait(stepMs);
-          }
-
-          if (sessionTokenRef.current !== token) return;
-          setCountdownText('✳');
-          setCountdownTick((t) => t + 1);
-
-          if (
-            myTurn &&
-            cameraReadyRef.current &&
-            videoRef.current &&
-            captureCanvasRef.current &&
-            syncCanvasRef.current
-          ) {
-            setFlashTick((t) => t + 1);
-            if (soundEnabledRef.current) {
-              playShutterClick();
-            }
-            const highRes = captureVideoFrame(
-              videoRef.current,
-              captureCanvasRef.current,
-              filterRef.current,
-              mirrorRef.current,
-              960,
-              0.92,
-              brightnessRef.current,
-            );
-            const syncJpeg = capturePairSyncFrame(
-              videoRef.current,
-              syncCanvasRef.current,
-              filterRef.current,
-              mirrorRef.current,
-              brightnessRef.current,
-            );
-
-            if (role === 'host') {
-              setHostPairPhotos((prev) => ({ ...prev, [shot]: highRes }));
-            } else {
-              setGuestPairPhotos((prev) => ({ ...prev, [shot]: highRes }));
-            }
-
-            roomClientRef.current?.sendFrame(roundId, shot, role, syncJpeg);
-          } else if (myTurn && !cameraReadyRef.current) {
-            setStatus('Enable your camera so your side joins the strip!');
-          }
-
-          await wait(240);
-          if (sessionTokenRef.current !== token) return;
-          setCountdownText('');
-
-          if (shot < totalShots - 1) {
-            await wait(650);
-          }
+          setPendingDuo((prev) => {
+            const base = prev && prev.captureId === captureId ? prev : { captureId };
+            return role === 'host'
+              ? { ...base, host: highRes }
+              : { ...base, guest: highRes };
+          });
+          roomClientRef.current?.sendFrame(captureId, 0, role, syncJpeg, 'pending-duo');
         }
 
-        if (sessionTokenRef.current === token) {
-          setStatus('Duo strip complete! Customize the design, chat, or download your keepsake.');
-        }
+        await wait(240);
+        if (sessionTokenRef.current !== token) return;
+        setStatus('Shot ready! Retake or tap any grid slot on the strip to place it.');
       } catch {
         if (sessionTokenRef.current === token) {
-          setStatus('Something went wrong during the duo capture. Please try again.');
+          setStatus('Something went wrong capturing that duo shot. Please try again.');
         }
       } finally {
         if (sessionTokenRef.current === token) {
@@ -511,34 +506,30 @@ export default function App() {
     [],
   );
 
-  // Run a single manual Take Turns shot (both sides see countdown; only active role captures; never auto-advances)
+  // Run a SINGLE manual Take Turns shot (both sides watch countdown; pauses for Retake / Choose Grid Slot)
   const executeTurnShot = useCallback(
     async (
-      roundId: string,
-      shotIndex: number,
+      captureId: string,
+      _shotIndex: number,
       activeRole: MemberRole,
       syncedTimerSeconds?: number,
     ) => {
       const token = sessionTokenRef.current + 1;
       sessionTokenRef.current = token;
 
-      const totalShots = layoutCountRef.current;
       const myCurrentRole = myRoleRef.current;
       const isMyTurn = activeRole === myCurrentRole;
       const seconds = Math.max(3, Math.min(10, syncedTimerSeconds ?? timerSecondsRef.current));
 
-      if (roundId && activeRoundRef.current !== roundId) {
-        setPairRoundId(roundId);
-        activeRoundRef.current = roundId;
-      }
-
-      setTurnShotIndex(shotIndex);
+      setPendingTurn((prev) =>
+        prev && prev.captureId === captureId ? prev : { captureId, role: activeRole },
+      );
       setTurnActiveRole(activeRole);
       setBusy(true);
       setStatus(
         isMyTurn
-          ? `Shot ${shotIndex + 1} of ${totalShots} — strike your pose!`
-          : `Shot ${shotIndex + 1} of ${totalShots} — watching partner strike a pose!`,
+          ? 'Strike your pose!'
+          : 'Watching your partner strike a pose!',
       );
 
       try {
@@ -584,33 +575,17 @@ export default function App() {
             brightnessRef.current,
           );
 
-          if (myCurrentRole === 'host') {
-            setHostPairPhotos((prev) => ({ ...prev, [shotIndex]: highRes }));
-          } else {
-            setGuestPairPhotos((prev) => ({ ...prev, [shotIndex]: highRes }));
-          }
-
-          roomClientRef.current?.sendFrame(roundId, shotIndex, myCurrentRole, syncJpeg);
-        } else if (isMyTurn && !cameraReadyRef.current) {
-          setStatus('Enable your camera so your shot joins the strip!');
+          setPendingTurn({ captureId, role: activeRole, imageData: highRes });
+          roomClientRef.current?.sendFrame(captureId, 0, activeRole, syncJpeg, 'pending-turn');
         }
 
-        await wait(280);
+        await wait(240);
         if (sessionTokenRef.current !== token) return;
-
-        const nextShot = Math.min(shotIndex + 1, totalShots);
-        setTurnShotIndex(nextShot);
-
-        if (nextShot >= totalShots) {
-          setStatus('Strip complete! Customize the design, chat, or download your keepsake.');
-        } else {
-          const nextRole: MemberRole = nextShot % 2 === 0 ? 'host' : 'guest';
-          setStatus(
-            nextRole === myCurrentRole
-              ? `Your turn (Shot ${nextShot + 1} of ${totalShots})! Press Start when ready.`
-              : `Shot ${nextShot + 1} of ${totalShots} — waiting for your partner to press Start.`,
-          );
-        }
+        setStatus(
+          isMyTurn
+            ? 'Review your shot! Retake it, or tap a grid slot to place it and pass the turn.'
+            : 'Waiting for your partner to retake or pick a grid slot.',
+        );
       } catch {
         if (sessionTokenRef.current === token) {
           setStatus('Something went wrong capturing this turn. Please try again.');
@@ -624,6 +599,85 @@ export default function App() {
       }
     },
     [],
+  );
+
+  // Commit / discard pending shots into a chosen grid slot
+  const commitPendingDuo = useCallback((slotIndex: number, fromRemote = false) => {
+    const pending = pendingDuoRef.current;
+    if (!pending) return;
+
+    if (pending.host) {
+      setHostPairPhotos((prev) => ({ ...prev, [slotIndex]: pending.host as string }));
+    }
+    if (pending.guest) {
+      setGuestPairPhotos((prev) => ({ ...prev, [slotIndex]: pending.guest as string }));
+    }
+    setPendingDuo(null);
+    pendingDuoRef.current = null;
+
+    if (!fromRemote) {
+      roomClientRef.current?.sendDuoPlace(pending.captureId, slotIndex);
+    }
+    setStatus(`Placed duo shot in Slot ${slotIndex + 1}! Press Capture whenever you want another shot.`);
+  }, []);
+
+  const discardPendingDuo = useCallback((fromRemote = false) => {
+    const pending = pendingDuoRef.current;
+    setPendingDuo(null);
+    pendingDuoRef.current = null;
+    if (!fromRemote && pending) {
+      roomClientRef.current?.sendDuoRetake(pending.captureId);
+    }
+    setStatus('Ready for a retake! Press Capture when you are both posed.');
+  }, []);
+
+  const commitPendingTurn = useCallback(
+    (slotIndex: number, fromRemote = false) => {
+      const pending = pendingTurnRef.current;
+      if (!pending) return;
+      const nextRole: MemberRole = pending.role === 'host' ? 'guest' : 'host';
+
+      if (pending.imageData) {
+        setTurnPhotos((prev) => ({ ...prev, [slotIndex]: pending.imageData as string }));
+      }
+      setPendingTurn(null);
+      pendingTurnRef.current = null;
+      setTurnNextRole(nextRole);
+
+      if (!fromRemote) {
+        roomClientRef.current?.sendTurnPlace(pending.captureId, pending.role, slotIndex, nextRole);
+      }
+
+      setStatus(
+        nextRole === myRoleRef.current
+          ? `Placed in Slot ${slotIndex + 1}! Now it's your turn — press Capture when ready.`
+          : `Placed in Slot ${slotIndex + 1}! Now watching your partner until they press Capture.`,
+      );
+    },
+    [],
+  );
+
+  const discardPendingTurn = useCallback((fromRemote = false) => {
+    const pending = pendingTurnRef.current;
+    const ownerRole = pending?.role ?? myRoleRef.current;
+    setPendingTurn(null);
+    pendingTurnRef.current = null;
+    if (!fromRemote && pending) {
+      roomClientRef.current?.sendTurnRetake(pending.captureId);
+    }
+    setStatus(
+      ownerRole === myRoleRef.current
+        ? 'Discarded! Still your turn — press Capture to retake.'
+        : 'Partner is retaking their shot.',
+    );
+  }, []);
+
+  // Legacy wrapper kept harmless if an older tab sends start-round
+  const executePairedRound = useCallback(
+    async (roundId: string, _initialDelayMs: number, syncedTimerSeconds?: number) => {
+      await executeDuoSingleCapture(roundId, syncedTimerSeconds);
+    },
+    [executeDuoSingleCapture],
   );
 
   // Initialize PeerJS room client once
@@ -649,8 +703,11 @@ export default function App() {
         activeRoundRef.current = nextRoundId;
         setHostPairPhotos({});
         setGuestPairPhotos({});
-        setTurnShotIndex(0);
+        setTurnPhotos({});
+        setTurnNextRole('host');
         setTurnActiveRole(null);
+        setPendingDuo(null);
+        setPendingTurn(null);
         if (remoteConfig) {
           applyRemoteConfig(remoteConfig);
         }
@@ -659,7 +716,7 @@ export default function App() {
           mirror: mirrorRef.current,
           brightnessBoost: brightnessRef.current,
         });
-        setStatus(`Paired with ${name}! Turn on your cameras and say hi in the chatroom.`);
+        setStatus(`Paired with ${name}! Turn on your cameras to see each other live.`);
       },
       onPartnerCamera: (ready) => {
         setPartnerCameraReady(ready);
@@ -679,20 +736,49 @@ export default function App() {
       onStartRound: (roundId, delayMs, syncedTimer) => {
         void executePairedRound(roundId, delayMs, syncedTimer);
       },
+      onDuoCapture: (captureId, syncedTimer) => {
+        void executeDuoSingleCapture(captureId, syncedTimer);
+      },
+      onDuoPlace: (_captureId, slotIndex) => {
+        commitPendingDuo(slotIndex, true);
+      },
+      onDuoRetake: () => {
+        discardPendingDuo(true);
+      },
       onTurnStart: (roundId, shotIndex, role, syncedTimer) => {
         void executeTurnShot(roundId, shotIndex, role, syncedTimer);
+      },
+      onTurnPlace: (_captureId, _role, slotIndex, nextRole) => {
+        const pending = pendingTurnRef.current;
+        if (pending?.imageData) {
+          setTurnPhotos((prev) => ({ ...prev, [slotIndex]: pending.imageData as string }));
+        }
+        setPendingTurn(null);
+        pendingTurnRef.current = null;
+        setTurnNextRole(nextRole);
+        setStatus(
+          nextRole === myRoleRef.current
+            ? `Partner placed in Slot ${slotIndex + 1}! Your turn — press Capture when ready.`
+            : `Placed in Slot ${slotIndex + 1}! Waiting for partner to press Capture.`,
+        );
+      },
+      onTurnRetake: () => {
+        discardPendingTurn(true);
       },
       onRetake: (roundId) => {
         sessionTokenRef.current += 1;
         setBusy(false);
         setTurnActiveRole(null);
-        setTurnShotIndex(0);
+        setTurnNextRole('host');
+        setPendingDuo(null);
+        setPendingTurn(null);
         setCountdownText('');
         setPairRoundId(roundId);
         activeRoundRef.current = roundId;
         setHostPairPhotos({});
         setGuestPairPhotos({});
-        setStatus('Cleared! Press Start whenever it is your turn.');
+        setTurnPhotos({});
+        setStatus('Strip cleared! Press Capture whenever you are ready.');
       },
       onChat: (msg) => {
         setChatMessages((prev) => [...prev, { ...msg, mine: false }]);
@@ -708,6 +794,24 @@ export default function App() {
         setPartnerTyping(isTyping);
       },
       onFrame: (frame) => {
+        if (frame.purpose === 'pending-duo') {
+          setPendingDuo((prev) => {
+            const base =
+              prev && prev.captureId === frame.roundId ? prev : { captureId: frame.roundId };
+            return frame.role === 'host'
+              ? { ...base, host: frame.imageData }
+              : { ...base, guest: frame.imageData };
+          });
+          return;
+        }
+        if (frame.purpose === 'pending-turn') {
+          setPendingTurn({
+            captureId: frame.roundId,
+            role: frame.role,
+            imageData: frame.imageData,
+          });
+          return;
+        }
         if (frame.roundId !== activeRoundRef.current) return;
         if (frame.role === 'host') {
           setHostPairPhotos((prev) => ({ ...prev, [frame.shotIndex]: frame.imageData }));
@@ -719,7 +823,9 @@ export default function App() {
         sessionTokenRef.current += 1;
         setBusy(false);
         setTurnActiveRole(null);
-        setTurnShotIndex(0);
+        setTurnNextRole('host');
+        setPendingDuo(null);
+        setPendingTurn(null);
         setCountdownText('');
         setRoomState('idle');
         setRoomCode('');
@@ -728,6 +834,7 @@ export default function App() {
         setPartnerTyping(false);
         setHostPairPhotos({});
         setGuestPairPhotos({});
+        setTurnPhotos({});
         setStatus('Your partner left the room. Back in solo mode.');
       },
       onError: (message) => {
@@ -742,7 +849,15 @@ export default function App() {
       client.destroy();
       roomClientRef.current = null;
     };
-  }, [applyRemoteConfig, executePairedRound, executeTurnShot]);
+  }, [
+    applyRemoteConfig,
+    commitPendingDuo,
+    discardPendingDuo,
+    discardPendingTurn,
+    executeDuoSingleCapture,
+    executePairedRound,
+    executeTurnShot,
+  ]);
 
   // Camera cleanup
   const stopCamera = useCallback(() => {
@@ -808,7 +923,9 @@ export default function App() {
     sessionTokenRef.current += 1;
     setBusy(false);
     setTurnActiveRole(null);
-    setTurnShotIndex(0);
+    setTurnNextRole('host');
+    setPendingDuo(null);
+    setPendingTurn(null);
     setCountdownText('');
     roomClientRef.current?.leave();
     setRoomState('idle');
@@ -821,7 +938,8 @@ export default function App() {
     setUnreadCount(0);
     setHostPairPhotos({});
     setGuestPairPhotos({});
-    setStatus('Left the room. You can still take solo photos or start a new room.');
+    setTurnPhotos({});
+    setStatus('Left the room. You can still snap solo photos or start a new room.');
   }, []);
 
   // Chat actions
@@ -865,13 +983,19 @@ export default function App() {
   const handleSelectLayout = useCallback(
     (count: LayoutCount) => {
       setLayoutCount(count);
-      setTurnShotIndex((prev) => Math.min(prev, count));
-      if (!isPaired && soloPhotos.length > count) {
-        setSoloPhotos((prev) => prev.slice(0, count));
+      if (!isPaired) {
+        setSoloPhotos((prev) => {
+          const next: Record<number, string> = {};
+          Object.entries(prev).forEach(([k, v]) => {
+            const idx = Number(k);
+            if (idx < count) next[idx] = v;
+          });
+          return next;
+        });
       }
       broadcastConfig({ layoutCount: count });
     },
-    [broadcastConfig, isPaired, soloPhotos.length],
+    [broadcastConfig, isPaired],
   );
 
   const handleSelectDesign = useCallback(
@@ -909,19 +1033,20 @@ export default function App() {
   const handleSelectPairStyle = useCallback(
     (nextStyle: PairStyle) => {
       setPairStyle(nextStyle);
+      setPendingDuo(null);
+      setPendingTurn(null);
       broadcastConfig({ pairStyle: nextStyle });
       if (isPaired && nextStyle === 'alternate') {
-        const nextRole: MemberRole = turnShotIndex % 2 === 0 ? 'host' : 'guest';
         setStatus(
-          turnShotIndex >= layoutCount
-            ? 'Take turns strip complete! Hit Retake to shoot again.'
-            : nextRole === myRole
-              ? `Take turns mode: it's your turn (Shot ${turnShotIndex + 1}/${layoutCount}) — press Start when ready.`
-              : `Take turns mode: watching ${partnerName} live until they press Start.`,
+          turnNextRole === myRole
+            ? 'Take turns mode: press Capture when ready, then retake or pick a grid slot!'
+            : `Take turns mode: watching ${partnerName} live until they press Capture.`,
         );
+      } else if (isPaired && nextStyle === 'duo') {
+        setStatus('Side-by-side live mode: see both cameras together! Press Capture for each shot.');
       }
     },
-    [broadcastConfig, isPaired, layoutCount, myRole, partnerName, turnShotIndex],
+    [broadcastConfig, isPaired, myRole, partnerName, turnNextRole],
   );
 
   const handleCaptionChange = useCallback(
@@ -1079,12 +1204,8 @@ export default function App() {
           0.92,
           brightnessRef.current,
         );
-        setSoloPhotos((prev) => {
-          const next = [...prev];
-          next[slotIndex] = replacement;
-          return next;
-        });
-        setStatus(`Updated photo ${slotIndex + 1}!`);
+        setSoloPhotos((prev) => ({ ...prev, [slotIndex]: replacement }));
+        setStatus(`Updated Slot ${slotIndex + 1}!`);
       } catch {
         setStatus('Could not retake that frame. Please try again.');
       } finally {
@@ -1098,84 +1219,73 @@ export default function App() {
     [busy, cameraReady, isPaired, runSoloCountdown],
   );
 
-  // Start full session (Solo OR Synced Paired Duo)
+  // Manual SINGLE capture for Solo, Side-by-Side Duo, and Take Turns (never auto-runs multiple shots!)
   const startSession = useCallback(async () => {
     if (busy) return;
 
     if (isPaired) {
       if (pairStyle === 'alternate') {
-        const expectedRole: MemberRole = turnShotIndex % 2 === 0 ? 'host' : 'guest';
-        if (turnShotIndex >= layoutCount) {
-          setStatus('Strip complete! Hit Retake to start a new round.');
+        if (pendingTurn) {
+          setStatus('Retake or choose a grid slot for the current shot first.');
           return;
         }
-        if (expectedRole !== myRole) {
-          setStatus(`Waiting for ${partnerName} to press Start.`);
+        if (turnNextRole !== myRole) {
+          setStatus(`Waiting for ${partnerName} to press Capture.`);
           return;
         }
         if (!cameraReady) {
           setStatus('Enable your camera to take your turn!');
           return;
         }
-        const roundId = activeRoundRef.current || makeSafeId('rnd');
-        if (!activeRoundRef.current) {
-          setPairRoundId(roundId);
-          activeRoundRef.current = roundId;
-        }
-        roomClientRef.current?.sendTurnStart(roundId, turnShotIndex, myRole, timerSeconds);
-        void executeTurnShot(roundId, turnShotIndex, myRole, timerSeconds);
+        const captureId = makeSafeId('trn');
+        roomClientRef.current?.sendTurnStart(captureId, 0, myRole, timerSeconds);
+        void executeTurnShot(captureId, 0, myRole, timerSeconds);
         return;
       }
 
-      const roundId = makeSafeId('rnd');
-      const delayMs = timerSeconds * 850;
-      roomClientRef.current?.sendStartRound(roundId, delayMs, timerSeconds);
-      void executePairedRound(roundId, delayMs, timerSeconds);
+      // Paired Side-by-Side duo single shot
+      if (pendingDuo) {
+        setStatus('Retake or tap a grid slot for the current duo shot first.');
+        return;
+      }
+      const captureId = makeSafeId('duo');
+      roomClientRef.current?.sendDuoCapture(captureId, timerSeconds);
+      void executeDuoSingleCapture(captureId, timerSeconds);
       return;
     }
 
+    // Solo single manual shot
+    if (pendingSoloShot) {
+      setStatus('Retake this photo or tap a grid slot on the strip first.');
+      return;
+    }
     if (!cameraReady || !videoRef.current || !captureCanvasRef.current) return;
 
     const token = sessionTokenRef.current + 1;
     sessionTokenRef.current = token;
 
     setBusy(true);
-    setSoloPhotos([]);
-    setStatus(`Get ready! Taking ${layoutCount} ${layoutCount === 1 ? 'photo' : 'photos'}.`);
+    setStatus('Strike a pose — capturing 1 photo!');
 
     try {
-      const captured: string[] = [];
-      for (let i = 0; i < layoutCount; i += 1) {
-        if (sessionTokenRef.current !== token) return;
-        setStatus(`Photo ${i + 1} of ${layoutCount} — get your pose ready!`);
+      const completed = await runSoloCountdown(token);
+      if (!completed || !videoRef.current || !captureCanvasRef.current) return;
 
-        const completed = await runSoloCountdown(token);
-        if (!completed || !videoRef.current || !captureCanvasRef.current) return;
-
-        setFlashTick((t) => t + 1);
-        if (soundEnabledRef.current) {
-          playShutterClick();
-        }
-        const dataUrl = captureVideoFrame(
-          videoRef.current,
-          captureCanvasRef.current,
-          filterRef.current,
-          mirrorRef.current,
-          960,
-          0.92,
-          brightnessRef.current,
-        );
-        captured.push(dataUrl);
-        setSoloPhotos([...captured]);
-
-        if (i < layoutCount - 1) {
-          await wait(650);
-        }
+      setFlashTick((t) => t + 1);
+      if (soundEnabledRef.current) {
+        playShutterClick();
       }
-
-      if (sessionTokenRef.current === token) {
-        setStatus('Strip ready! Click any photo on the strip to retake just that frame.');
-      }
+      const dataUrl = captureVideoFrame(
+        videoRef.current,
+        captureCanvasRef.current,
+        filterRef.current,
+        mirrorRef.current,
+        960,
+        0.92,
+        brightnessRef.current,
+      );
+      setPendingSoloShot(dataUrl);
+      setStatus('Got it! Retake it, or tap any grid slot on the strip to place this photo.');
     } catch {
       if (sessionTokenRef.current === token) {
         setStatus('Something went wrong while capturing. Please try again.');
@@ -1189,25 +1299,88 @@ export default function App() {
   }, [
     busy,
     cameraReady,
-    executePairedRound,
+    executeDuoSingleCapture,
     executeTurnShot,
     isPaired,
-    layoutCount,
     myRole,
     pairStyle,
     partnerName,
+    pendingDuo,
+    pendingSoloShot,
+    pendingTurn,
     runSoloCountdown,
     timerSeconds,
-    turnShotIndex,
+    turnNextRole,
+  ]);
+
+  const handlePlacePendingInSlot = useCallback(
+    (slotIndex: number) => {
+      if (isPaired) {
+        if (pairStyle === 'duo' && pendingDuo) {
+          commitPendingDuo(slotIndex, false);
+          return;
+        }
+        if (pairStyle === 'alternate' && pendingTurn && pendingTurn.role === myRole) {
+          commitPendingTurn(slotIndex, false);
+          return;
+        }
+        return;
+      }
+
+      if (!pendingSoloShot) return;
+      setSoloPhotos((prev) => ({ ...prev, [slotIndex]: pendingSoloShot }));
+      setPendingSoloShot(null);
+      setStatus(`Placed in Slot ${slotIndex + 1}! Press Capture whenever you're ready for the next photo.`);
+    },
+    [
+      commitPendingDuo,
+      commitPendingTurn,
+      isPaired,
+      myRole,
+      pairStyle,
+      pendingDuo,
+      pendingSoloShot,
+      pendingTurn,
+    ],
+  );
+
+  const handleRetakePending = useCallback(() => {
+    if (isPaired) {
+      if (pairStyle === 'duo' && pendingDuo) {
+        discardPendingDuo(false);
+        return;
+      }
+      if (pairStyle === 'alternate' && pendingTurn && pendingTurn.role === myRole) {
+        discardPendingTurn(false);
+        return;
+      }
+      return;
+    }
+
+    if (!pendingSoloShot) return;
+    setPendingSoloShot(null);
+    setStatus('Discarded! Press Capture when you are ready to retake.');
+  }, [
+    discardPendingDuo,
+    discardPendingTurn,
+    isPaired,
+    myRole,
+    pairStyle,
+    pendingDuo,
+    pendingSoloShot,
+    pendingTurn,
   ]);
 
   // Build normalized slots for preview & download
   const { displaySlots, filledCount } = useMemo(() => {
     if (!isPaired) {
-      const slots: StripSlot[] = Array.from({ length: layoutCount }).map((_, idx) => ({
-        left: soloPhotos[idx] ?? null,
-      }));
-      return { displaySlots: slots, filledCount: Math.min(soloPhotos.length, layoutCount) };
+      let count = 0;
+      const slots: StripSlot[] = Array.from({ length: layoutCount }).map((_, idx) => {
+        const src = soloPhotos[idx] ?? null;
+        if (src) count += 1;
+        return { left: src };
+      });
+      return { displaySlots: slots, filledCount: count };
     }
 
     const slots: StripSlot[] = [];
@@ -1220,14 +1393,14 @@ export default function App() {
         if (left || right) count += 1;
         slots.push({ left, right });
       } else {
-        const src = i % 2 === 0 ? hostPairPhotos[i] ?? null : guestPairPhotos[i] ?? null;
+        const src = turnPhotos[i] ?? null;
         if (src) count += 1;
         slots.push({ left: src });
       }
     }
 
     return { displaySlots: slots, filledCount: count };
-  }, [isPaired, layoutCount, soloPhotos, hostPairPhotos, guestPairPhotos, pairStyle]);
+  }, [isPaired, layoutCount, soloPhotos, hostPairPhotos, guestPairPhotos, turnPhotos, pairStyle]);
 
   const handleRetake = useCallback(() => {
     if (busy) return;
@@ -1241,23 +1414,27 @@ export default function App() {
       activeRoundRef.current = nextRoundId;
       setHostPairPhotos({});
       setGuestPairPhotos({});
-      setTurnShotIndex(0);
+      setTurnPhotos({});
+      setTurnNextRole('host');
       setTurnActiveRole(null);
+      setPendingDuo(null);
+      setPendingTurn(null);
       roomClientRef.current?.sendRetake(nextRoundId);
       setStatus(
         pairStyle === 'alternate'
           ? myRole === 'host'
-            ? 'Cleared! Press Start when you are ready for Shot 1.'
-            : `Cleared! Waiting for ${partnerName} to start Shot 1.`
-          : 'Cleared! Start a new duo session whenever you are both ready.',
+            ? 'Strip cleared! Press Capture when ready.'
+            : `Strip cleared! Waiting for ${partnerName} to press Capture.`
+          : 'Strip cleared! Press Capture whenever you are both posed.',
       );
       return;
     }
 
-    setSoloPhotos([]);
+    setSoloPhotos({});
+    setPendingSoloShot(null);
     setStatus(
       cameraReady
-        ? 'Ready when you are. Start a new photo session!'
+        ? 'Strip cleared! Press Capture for your next shot.'
         : 'Enable your camera or upload photos to create a new keepsake.',
     );
   }, [busy, cameraReady, isPaired, myRole, pairStyle, partnerName]);
@@ -1392,8 +1569,15 @@ export default function App() {
         return;
       }
 
-      const remaining = layoutCount - soloPhotos.length;
-      const toProcess = soloPhotos.length >= layoutCount ? files : files.slice(0, remaining);
+      const emptySlots: number[] = [];
+      for (let i = 0; i < layoutCount; i += 1) {
+        if (!soloPhotos[i]) emptySlots.push(i);
+      }
+      const targetSlots =
+        emptySlots.length > 0
+          ? emptySlots.slice(0, files.length)
+          : Array.from({ length: Math.min(files.length, layoutCount) }).map((_, i) => i);
+      const toProcess = files.slice(0, targetSlots.length);
 
       setBusy(true);
       setStatus('Adding your photos to the keepsake…');
@@ -1403,19 +1587,21 @@ export default function App() {
             processUploadedPhoto(file, filterRef.current, brightnessRef.current),
           ),
         );
-        const nextPhotos =
-          soloPhotos.length >= layoutCount
-            ? processed.slice(0, layoutCount)
-            : [...soloPhotos, ...processed].slice(0, layoutCount);
-
+        const nextPhotos: Record<number, string> = { ...soloPhotos };
+        processed.forEach((img, idx) => {
+          nextPhotos[targetSlots[idx]] = img;
+        });
         setSoloPhotos(nextPhotos);
-        if (nextPhotos.length === layoutCount) {
+        const nextCount = Array.from({ length: layoutCount }).filter((_, i) =>
+          Boolean(nextPhotos[i]),
+        ).length;
+        if (nextCount >= layoutCount) {
           setStatus('Your keepsake is ready! Toggle Smart crop or No crop anytime.');
         } else {
           setStatus(
-            `Added ${nextPhotos.length} of ${layoutCount} photos. Upload ${
-              layoutCount - nextPhotos.length
-            } more to finish.`,
+            `Added ${nextCount} of ${layoutCount} photos. Upload or snap ${
+              layoutCount - nextCount
+            } more.`,
           );
         }
       } catch {
@@ -1430,41 +1616,61 @@ export default function App() {
   const activeFilter = FILTER_MAP[filter];
   const displayOwnerName = account?.displayName || myName.trim() || 'Your';
 
-  // Take Turns derived state (no automatic advance — waits for active user to press Start)
+  // View mode & manual review state
+  const isDuoSplit = isPaired && pairStyle === 'duo';
   const isTakeTurns = isPaired && pairStyle === 'alternate';
-  const currentTurnRole: MemberRole = turnShotIndex % 2 === 0 ? 'host' : 'guest';
-  const isTurnsComplete = isTakeTurns && turnShotIndex >= layoutCount;
-  const isMyTurnNow = isTakeTurns && !isTurnsComplete && currentTurnRole === myRole;
-  const isPartnerTurnNow = isTakeTurns && !isTurnsComplete && currentTurnRole !== myRole;
-  const showPartnerMain = isPartnerTurnNow;
+  const isMyTurnNow = isTakeTurns && turnNextRole === myRole;
+  const isPartnerTurnNow = isTakeTurns && turnNextRole !== myRole;
+  const hasPendingDuo = isDuoSplit && Boolean(pendingDuo);
+  const hasPendingTurn = isTakeTurns && Boolean(pendingTurn);
+  const hasPendingSolo = !isPaired && Boolean(pendingSoloShot);
+  const canChooseSlot =
+    hasPendingSolo ||
+    hasPendingDuo ||
+    (hasPendingTurn && pendingTurn?.role === myRole);
+  const isReviewingAny = hasPendingSolo || hasPendingDuo || hasPendingTurn;
+
+  const showSplitLive = isDuoSplit && !isReviewingAny;
+  const showPartnerMain = isPartnerTurnNow && !isReviewingAny;
   const partnerVideoReady = Boolean(partnerCameraReady && remoteStream);
-  const showPartnerPip = isPaired && !showPartnerMain && partnerVideoReady;
+  const showPartnerPip = isTakeTurns && isMyTurnNow && !isReviewingAny && partnerVideoReady;
   const showSelfPip = showPartnerMain && cameraReady;
-  const displayTurnShotNum = Math.min(turnShotIndex + 1, layoutCount);
+
+  const hostVideoIsSelf = myRole === 'host';
   const videoFitClass =
     cropMode === 'crop' ? 'object-cover object-[50%_26%]' : 'object-contain';
 
   const startButtonDisabled = isTakeTurns
-    ? busy || isTurnsComplete || isPartnerTurnNow || !cameraReady
-    : (!cameraReady && !isPaired) || busy;
+    ? busy || hasPendingTurn || isPartnerTurnNow || !cameraReady
+    : isDuoSplit
+      ? busy || hasPendingDuo || (!cameraReady && !partnerCameraReady)
+      : !cameraReady || busy || hasPendingSolo;
 
   const startButtonLabel = isTakeTurns
     ? busy
       ? turnActiveRole === myRole
-        ? `Taking shot ${displayTurnShotNum}…`
+        ? 'Capturing…'
         : `${partnerName} is shooting…`
-      : isTurnsComplete
-        ? 'Strip complete — Retake'
+      : hasPendingTurn
+        ? pendingTurn?.role === myRole
+          ? 'Retake or pick slot ↓'
+          : `Waiting for ${partnerName}…`
         : isPartnerTurnNow
           ? `Waiting for ${partnerName}…`
           : !cameraReady
             ? 'Enable camera for your turn'
-            : `Start my turn (Shot ${displayTurnShotNum}/${layoutCount})`
-    : busy
-      ? 'Capturing…'
-      : isPaired
-        ? 'Start duo session'
-        : 'Start photo session';
+            : 'Capture my shot'
+    : isDuoSplit
+      ? busy
+        ? 'Capturing together…'
+        : hasPendingDuo
+          ? 'Retake or pick slot ↓'
+          : 'Capture duo shot'
+      : busy
+        ? 'Capturing…'
+        : hasPendingSolo
+          ? 'Retake or pick slot ↓'
+          : 'Capture photo';
 
   return (
     <>
@@ -1612,15 +1818,19 @@ export default function App() {
                       : 'bg-muted/45'
                   }`}
                 />
-                {showPartnerMain
-                  ? `${partnerName.toUpperCase()}'S TURN · LIVE`
-                  : isMyTurnNow
-                    ? `YOUR TURN · SHOT ${displayTurnShotNum}/${layoutCount}`
-                    : isTurnsComplete
-                      ? 'TAKE TURNS · COMPLETE'
-                      : isPaired
-                        ? 'YOUR CAMERA · PAIRED'
-                        : 'CAMERA PREVIEW'}
+                {hasPendingDuo
+                  ? 'REVIEW DUO SHOT'
+                  : hasPendingTurn
+                    ? 'REVIEW TURN SHOT'
+                    : hasPendingSolo
+                      ? 'REVIEW PHOTO'
+                      : showSplitLive
+                        ? 'LIVE SPLIT · YOU & ' + partnerName.toUpperCase()
+                        : showPartnerMain
+                          ? `${partnerName.toUpperCase()}'S TURN · LIVE`
+                          : isMyTurnNow
+                            ? 'YOUR TURN · TAKE TURNS'
+                            : 'CAMERA PREVIEW'}
               </span>
               <div className="flex items-center gap-2.5">
                 <button
@@ -1648,11 +1858,15 @@ export default function App() {
                 muted
                 style={previewVideoFilterStyle}
                 className={`${videoFitClass} ${activeFilter.className} ${mirror ? '-scale-x-100' : ''} ${
-                  showSelfPip
-                    ? 'absolute right-[10px] bottom-[10px] z-20 h-[25%] max-h-[108px] w-[25%] max-w-[144px] rounded-[6px] border-2 border-white/75 bg-booth-dark shadow-[0_6px_18px_rgba(0,0,0,0.45)]'
-                    : showPartnerMain || !cameraReady
-                      ? 'pointer-events-none absolute inset-0 h-full w-full opacity-0'
-                      : 'relative z-10 h-full w-full opacity-100'
+                  showSplitLive && cameraReady
+                    ? `absolute inset-y-0 z-10 h-full w-1/2 bg-booth-dark ${
+                        hostVideoIsSelf ? 'left-0' : 'right-0'
+                      }`
+                    : showSelfPip
+                      ? 'absolute right-[10px] bottom-[10px] z-20 h-[25%] max-h-[108px] w-[25%] max-w-[144px] rounded-[6px] border-2 border-white/75 bg-booth-dark shadow-[0_6px_18px_rgba(0,0,0,0.45)]'
+                      : isReviewingAny || showPartnerMain || !cameraReady
+                        ? 'pointer-events-none absolute inset-0 h-full w-full opacity-0'
+                        : 'relative z-10 h-full w-full opacity-100'
                 }`}
               />
 
@@ -1666,13 +1880,106 @@ export default function App() {
                 className={`${videoFitClass} ${partnerActiveFilter.className} ${
                   partnerLook.mirror ? '-scale-x-100' : ''
                 } ${
-                  showPartnerMain && partnerVideoReady
-                    ? 'relative z-10 h-full w-full opacity-100'
-                    : showPartnerPip
-                      ? 'absolute right-[10px] bottom-[10px] z-20 h-[25%] max-h-[108px] w-[25%] max-w-[144px] rounded-[6px] border-2 border-white/75 bg-booth-dark shadow-[0_6px_18px_rgba(0,0,0,0.45)]'
-                      : 'pointer-events-none absolute inset-0 h-full w-full opacity-0'
+                  showSplitLive && partnerVideoReady
+                    ? `absolute inset-y-0 z-10 h-full w-1/2 bg-booth-dark ${
+                        hostVideoIsSelf ? 'right-0' : 'left-0'
+                      }`
+                    : showPartnerMain && partnerVideoReady
+                      ? 'relative z-10 h-full w-full opacity-100'
+                      : showPartnerPip
+                        ? 'absolute right-[10px] bottom-[10px] z-20 h-[25%] max-h-[108px] w-[25%] max-w-[144px] rounded-[6px] border-2 border-white/75 bg-booth-dark shadow-[0_6px_18px_rgba(0,0,0,0.45)]'
+                        : 'pointer-events-none absolute inset-0 h-full w-full opacity-0'
                 }`}
               />
+
+              {/* Live Side-by-Side Split Divider & Labels */}
+              {showSplitLive && (
+                <>
+                  <div className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-[2px] -translate-x-1/2 bg-white/40" />
+                  <span className="pointer-events-none absolute bottom-[10px] left-[10px] z-30 rounded-[3px] bg-ink/75 px-1.5 py-0.5 font-mono text-[8px] tracking-[0.8px] text-white uppercase">
+                    {hostVideoIsSelf ? 'You' : partnerName}
+                  </span>
+                  <span className="pointer-events-none absolute right-[10px] bottom-[10px] z-30 rounded-[3px] bg-ink/75 px-1.5 py-0.5 font-mono text-[8px] tracking-[0.8px] text-white uppercase">
+                    {hostVideoIsSelf ? partnerName : 'You'}
+                  </span>
+                  {!(hostVideoIsSelf ? cameraReady : partnerVideoReady) && (
+                    <div className="pointer-events-none absolute inset-y-0 left-0 z-10 flex w-1/2 flex-col items-center justify-center gap-1 px-3 text-center text-[#e8ded2]">
+                      <span className="text-[28px] leading-none text-accent">◎</span>
+                      <span className="text-[11px] font-medium">
+                        {hostVideoIsSelf
+                          ? 'Enable your camera'
+                          : partnerCameraReady
+                            ? `Connecting ${partnerName}…`
+                            : `${partnerName}'s cam off`}
+                      </span>
+                    </div>
+                  )}
+                  {!(hostVideoIsSelf ? partnerVideoReady : cameraReady) && (
+                    <div className="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-1/2 flex-col items-center justify-center gap-1 px-3 text-center text-[#e8ded2]">
+                      <span className="text-[28px] leading-none text-accent">◎</span>
+                      <span className="text-[11px] font-medium">
+                        {!hostVideoIsSelf
+                          ? 'Enable your camera'
+                          : partnerCameraReady
+                            ? `Connecting ${partnerName}…`
+                            : `${partnerName}'s cam off`}
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* Pending Captured Shot Review Preview */}
+              {hasPendingDuo && pendingDuo && (
+                <div className="absolute inset-0 z-25 grid grid-cols-2 gap-[2px] bg-booth-dark">
+                  <div className="flex h-full w-full items-center justify-center overflow-hidden bg-booth-dark">
+                    {pendingDuo.host ? (
+                      <img
+                        src={pendingDuo.host}
+                        alt="Captured left shot preview"
+                        className={`h-full w-full ${videoFitClass}`}
+                      />
+                    ) : (
+                      <span className="font-mono text-[10px] text-[#b9afa4]">Waiting…</span>
+                    )}
+                  </div>
+                  <div className="flex h-full w-full items-center justify-center overflow-hidden bg-booth-dark">
+                    {pendingDuo.guest ? (
+                      <img
+                        src={pendingDuo.guest}
+                        alt="Captured right shot preview"
+                        className={`h-full w-full ${videoFitClass}`}
+                      />
+                    ) : (
+                      <span className="font-mono text-[10px] text-[#b9afa4]">Waiting…</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {hasPendingTurn && pendingTurn && (
+                <div className="absolute inset-0 z-25 flex items-center justify-center bg-booth-dark">
+                  {pendingTurn.imageData ? (
+                    <img
+                      src={pendingTurn.imageData}
+                      alt="Captured turn shot preview"
+                      className={`h-full w-full ${videoFitClass}`}
+                    />
+                  ) : (
+                    <span className="font-mono text-[10px] text-[#b9afa4]">Loading preview…</span>
+                  )}
+                </div>
+              )}
+
+              {hasPendingSolo && pendingSoloShot && (
+                <div className="absolute inset-0 z-25 flex items-center justify-center bg-booth-dark">
+                  <img
+                    src={pendingSoloShot}
+                    alt="Captured shot preview"
+                    className={`h-full w-full ${videoFitClass}`}
+                  />
+                </div>
+              )}
 
               {/* Corner PiP name label */}
               {(showPartnerPip || showSelfPip) && (
@@ -1681,16 +1988,20 @@ export default function App() {
                 </span>
               )}
 
-              {/* Subtle status badge inside viewfinder for Take Turns */}
-              {isTakeTurns && !isTurnsComplete && (
+              {/* Subtle status badge inside viewfinder for Take Turns & Review */}
+              {(isTakeTurns || isReviewingAny) && (
                 <div className="pointer-events-none absolute top-[12px] left-1/2 z-30 -translate-x-1/2 rounded-full border border-white/25 bg-ink/75 px-3 py-1 font-mono text-[9px] tracking-[0.7px] whitespace-nowrap text-white backdrop-blur-xs">
-                  {busy
-                    ? turnActiveRole === myRole
-                      ? `YOUR SHOT ${displayTurnShotNum}/${layoutCount} · SMILE!`
-                      : `${partnerName.toUpperCase()} IS TAKING SHOT ${displayTurnShotNum}`
-                    : isPartnerTurnNow
-                      ? `WAITING FOR ${partnerName.toUpperCase()} TO PRESS START`
-                      : `YOUR TURN · PRESS START WHEN READY`}
+                  {isReviewingAny
+                    ? canChooseSlot
+                      ? 'RETAKE OR CHOOSE A GRID SLOT'
+                      : `WAITING FOR ${partnerName.toUpperCase()} TO PLACE SHOT`
+                    : busy
+                      ? turnActiveRole === myRole
+                        ? 'SMILE!'
+                        : `${partnerName.toUpperCase()} IS POSING`
+                      : isPartnerTurnNow
+                        ? `WAITING FOR ${partnerName.toUpperCase()} TO PRESS CAPTURE`
+                        : 'YOUR TURN · PRESS CAPTURE'}
                 </div>
               )}
 
@@ -1716,13 +2027,13 @@ export default function App() {
                   </strong>
                   <span className="text-[11px] text-[#b9afa4]">
                     {partnerCameraReady
-                      ? `Waiting for ${partnerName} to press Start on Shot ${displayTurnShotNum}.`
+                      ? `Waiting for ${partnerName} to press Capture.`
                       : `Once ${partnerName} enables their camera, you'll see them live here.`}
                   </span>
                 </div>
               )}
 
-              {!showPartnerMain && !cameraReady && (
+              {!isReviewingAny && !showSplitLive && !showPartnerMain && !cameraReady && (
                 <div className="relative z-10 flex flex-col items-center justify-center gap-[7px] px-6 text-center text-[#e8ded2]">
                   <div className="text-[45px] leading-none text-accent">◎</div>
                   <strong className="text-[14px] font-semibold">Your camera goes here</strong>
@@ -1767,6 +2078,46 @@ export default function App() {
               <div className="pointer-events-none absolute bottom-[12px] left-[12px] z-20 h-[17px] w-[17px] border-b border-l border-white/55" />
               <div className="pointer-events-none absolute right-[12px] bottom-[12px] z-20 h-[17px] w-[17px] border-r border-b border-white/55" />
             </div>
+
+            {/* Post-shot Retake or Choose Grid Slot prompt bar */}
+            {canChooseSlot && (
+              <div className="mt-[11px] flex flex-col gap-2 rounded-[7px] border border-accent bg-accent/8 px-3 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-semibold tracking-[0.9px] text-accent">
+                    KEEP OR RETAKE? · TAP A GRID SLOT
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRetakePending}
+                    className="cursor-pointer rounded-[4px] border border-line bg-surface px-2.5 py-1 font-sans text-[11px] font-semibold text-ink transition-colors hover:border-accent"
+                  >
+                    ↺ Retake
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {Array.from({ length: layoutCount }).map((_, idx) => {
+                    const slot = displaySlots[idx] ?? {};
+                    const isFilled = Boolean(slot.left || slot.right);
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handlePlacePendingInSlot(idx)}
+                        className="flex cursor-pointer items-center gap-1 rounded-[4px] border border-accent/55 bg-surface px-2.5 py-1 font-mono text-[10px] font-semibold text-ink transition-colors hover:bg-accent hover:text-white"
+                      >
+                        <span>0{idx + 1}</span>
+                        {isFilled && (
+                          <span className="text-[8px] opacity-70">replace</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  <span className="ml-1 text-[10px] text-muted">
+                    or tap the strip grid directly →
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* Lighting / Brightness helper bar */}
             <div className="mt-[11px] flex flex-wrap items-center gap-2 rounded-[6px] border border-line bg-paper/70 px-2.5 py-2">
@@ -2080,9 +2431,11 @@ export default function App() {
                 pairStyle={pairStyle}
                 myLabel="You"
                 partnerLabel={partnerName}
-                canRetakeSingle={!isPaired && cameraReady && !busy}
+                canRetakeSingle={!isPaired && cameraReady && !busy && !canChooseSlot}
                 retakingSlot={retakingSlot}
                 onRetakeSlot={(idx) => void handleRetakeSingleSlot(idx)}
+                choosingSlot={canChooseSlot}
+                onSelectSlot={handlePlacePendingInSlot}
               />
             </div>
 
@@ -2115,7 +2468,7 @@ export default function App() {
                 disabled={filledCount === 0 || busy}
                 className="cursor-pointer rounded-[5px] border-0 bg-mat px-[12px] py-[12px] font-sans text-[12px] font-semibold whitespace-nowrap text-ink transition-all duration-200 hover:not-disabled:-translate-y-px hover:not-disabled:bg-mat-hover disabled:cursor-not-allowed disabled:opacity-40"
               >
-                ↺ Retake
+                ↺ Clear strip
               </button>
               <button
                 type="button"
