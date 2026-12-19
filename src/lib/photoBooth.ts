@@ -1,10 +1,12 @@
-import type {
-  CornerStyle,
-  CropMode,
-  DesignId,
-  LayoutCount,
-  PairStyle,
-  StickerId,
+import {
+  type CornerStyle,
+  type CropMode,
+  DEFAULT_PHOTO_POSITION,
+  type DesignId,
+  type LayoutCount,
+  type PairStyle,
+  type PhotoPosition,
+  type StickerId,
 } from './types';
 
 export interface StickerOption {
@@ -827,6 +829,7 @@ export function formatStripDate(date = new Date()): string {
 
 export interface GenerateStripOptions {
   slots: StripSlot[];
+  slotPositions?: Record<string, PhotoPosition>;
   layoutCount: LayoutCount;
   designId: DesignId;
   stickerId?: StickerId;
@@ -1000,6 +1003,7 @@ function drawCardBackground(
 export async function generateStripBlob(options: GenerateStripOptions): Promise<Blob> {
   const {
     slots,
+    slotPositions = {},
     layoutCount,
     designId,
     stickerId = 'none',
@@ -1072,20 +1076,40 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
 
   const frameRadius = cornerStyle === 'rounded' ? 22 : 0;
 
-  // Helper to paint an image inside a slot using either face-safe Smart Crop or No Crop
+  // Helper to paint an image inside a slot using either face-safe Smart Crop or No Crop + custom pan/zoom position
   const renderSlotPhoto = async (
     src: string,
     x: number,
     y: number,
     w: number,
     h: number,
+    posKey: string,
   ): Promise<void> => {
     const im = await loadImage(src);
+    const pos = slotPositions[posKey] ?? DEFAULT_PHOTO_POSITION;
+    const hasTransform = pos.zoom !== 1 || pos.offsetX !== 0 || pos.offsetY !== 0;
+
     ctx.save();
     if (frameRadius > 0) {
       drawRoundedRectPath(ctx, x, y, w, h, frameRadius);
       ctx.clip();
+    } else {
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.clip();
     }
+
+    ctx.fillStyle = design.slotBg;
+    ctx.fillRect(x, y, w, h);
+
+    if (hasTransform) {
+      const tx = (pos.offsetX / 100) * w;
+      const ty = (pos.offsetY / 100) * h;
+      ctx.translate(x + w / 2 + tx, y + h / 2 + ty);
+      ctx.scale(pos.zoom, pos.zoom);
+      ctx.translate(-(x + w / 2), -(y + h / 2));
+    }
+
     if (cropMode === 'crop') {
       const focus = await detectFaceFocus(im);
       drawSmartCropImage(ctx, im, x, y, w, h, focus);
@@ -1124,15 +1148,15 @@ export async function generateStripBlob(options: GenerateStripOptions): Promise<
       const halfGap = 8;
       const halfW = (cellWidth - halfGap) / 2;
       if (slot.left) {
-        await renderSlotPhoto(slot.left, x, y, halfW, cellHeight);
+        await renderSlotPhoto(slot.left, x, y, halfW, cellHeight, `${idx}-L`);
       }
       if (slot.right) {
-        await renderSlotPhoto(slot.right, x + halfW + halfGap, y, halfW, cellHeight);
+        await renderSlotPhoto(slot.right, x + halfW + halfGap, y, halfW, cellHeight, `${idx}-R`);
       }
     } else {
       const src = slot.left || slot.right;
       if (src) {
-        await renderSlotPhoto(src, x, y, cellWidth, cellHeight);
+        await renderSlotPhoto(src, x, y, cellWidth, cellHeight, `${idx}`);
       }
     }
 

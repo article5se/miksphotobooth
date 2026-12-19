@@ -13,8 +13,11 @@ import {
   Images,
   LogOut,
   Maximize2,
+  Move,
+  RotateCcw,
   Sun,
   SwitchCamera,
+  Trash2,
   User as UserIcon,
   Volume2,
   VolumeX,
@@ -54,6 +57,8 @@ import {
 } from './lib/photoBooth';
 import { playChatPing, playCountdownBeep, playShutterClick } from './lib/sound';
 import {
+  clampPhotoPosition,
+  DEFAULT_PHOTO_POSITION,
   type BoothConfig,
   type ChatMessage,
   type CornerStyle,
@@ -65,6 +70,7 @@ import {
   type MemberRole,
   type PairStyle,
   type PartnerLook,
+  type PhotoPosition,
   type RoomState,
   sanitizeCaption,
   sanitizeDisplayName,
@@ -136,6 +142,55 @@ const TIMER_OPTIONS: TimerSeconds[] = [3, 5, 10];
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function swapIndexedRecord<T>(
+  record: Record<number, T>,
+  fromIndex: number,
+  toIndex: number,
+): Record<number, T> {
+  const next = { ...record };
+  const fromVal = next[fromIndex];
+  const toVal = next[toIndex];
+  if (toVal !== undefined) {
+    next[fromIndex] = toVal;
+  } else {
+    delete next[fromIndex];
+  }
+  if (fromVal !== undefined) {
+    next[toIndex] = fromVal;
+  } else {
+    delete next[toIndex];
+  }
+  return next;
+}
+
+function swapPositionEntries(
+  positions: Record<string, PhotoPosition>,
+  fromIndex: number,
+  toIndex: number,
+): Record<string, PhotoPosition> {
+  const next = { ...positions };
+  const pairs: Array<[string, string]> = [
+    [`${fromIndex}`, `${toIndex}`],
+    [`${fromIndex}-L`, `${toIndex}-L`],
+    [`${fromIndex}-R`, `${toIndex}-R`],
+  ];
+  for (const [kA, kB] of pairs) {
+    const vA = next[kA];
+    const vB = next[kB];
+    if (vB !== undefined) {
+      next[kA] = vB;
+    } else {
+      delete next[kA];
+    }
+    if (vA !== undefined) {
+      next[kB] = vA;
+    } else {
+      delete next[kB];
+    }
+  }
+  return next;
 }
 
 export default function App() {
@@ -250,6 +305,12 @@ export default function App() {
   const [soloPhotos, setSoloPhotos] = useState<Record<number, string>>({});
   const [pendingSoloShot, setPendingSoloShot] = useState<string | null>(null);
   const [retakingSlot, setRetakingSlot] = useState<number | null>(null);
+
+  // Grid position editing state (swap/move slots + zoom/pan framing inside each cell)
+  const [slotPositions, setSlotPositions] = useState<Record<string, PhotoPosition>>({});
+  const [editingGrid, setEditingGrid] = useState(false);
+  const [selectedSlot, setSelectedSlot] = useState<number | null>(null);
+  const [selectedDuoSide, setSelectedDuoSide] = useState<'L' | 'R'>('L');
 
   // Session feedback state
   const [busy, setBusy] = useState(false);
@@ -765,6 +826,46 @@ export default function App() {
       onTurnRetake: () => {
         discardPendingTurn(true);
       },
+      onSwapSlots: (fromIndex, toIndex) => {
+        if (pairStyleRef.current === 'duo') {
+          setHostPairPhotos((prev) => swapIndexedRecord(prev, fromIndex, toIndex));
+          setGuestPairPhotos((prev) => swapIndexedRecord(prev, fromIndex, toIndex));
+        } else {
+          setTurnPhotos((prev) => swapIndexedRecord(prev, fromIndex, toIndex));
+        }
+        setSlotPositions((prev) => swapPositionEntries(prev, fromIndex, toIndex));
+        setStatus(`Swapped Slot ${fromIndex + 1} ↔ Slot ${toIndex + 1}!`);
+      },
+      onSlotPosition: (key, position) => {
+        setSlotPositions((prev) => ({ ...prev, [key]: position }));
+      },
+      onClearSlot: (slotIndex) => {
+        if (pairStyleRef.current === 'duo') {
+          setHostPairPhotos((prev) => {
+            const next = { ...prev };
+            delete next[slotIndex];
+            return next;
+          });
+          setGuestPairPhotos((prev) => {
+            const next = { ...prev };
+            delete next[slotIndex];
+            return next;
+          });
+        } else {
+          setTurnPhotos((prev) => {
+            const next = { ...prev };
+            delete next[slotIndex];
+            return next;
+          });
+        }
+        setSlotPositions((prev) => {
+          const next = { ...prev };
+          delete next[`${slotIndex}`];
+          delete next[`${slotIndex}-L`];
+          delete next[`${slotIndex}-R`];
+          return next;
+        });
+      },
       onRetake: (roundId) => {
         sessionTokenRef.current += 1;
         setBusy(false);
@@ -778,6 +879,9 @@ export default function App() {
         setHostPairPhotos({});
         setGuestPairPhotos({});
         setTurnPhotos({});
+        setSlotPositions({});
+        setEditingGrid(false);
+        setSelectedSlot(null);
         setStatus('Strip cleared! Press Capture whenever you are ready.');
       },
       onChat: (msg) => {
@@ -835,6 +939,9 @@ export default function App() {
         setHostPairPhotos({});
         setGuestPairPhotos({});
         setTurnPhotos({});
+        setSlotPositions({});
+        setEditingGrid(false);
+        setSelectedSlot(null);
         setStatus('Your partner left the room. Back in solo mode.');
       },
       onError: (message) => {
@@ -939,6 +1046,9 @@ export default function App() {
     setHostPairPhotos({});
     setGuestPairPhotos({});
     setTurnPhotos({});
+    setSlotPositions({});
+    setEditingGrid(false);
+    setSelectedSlot(null);
     setStatus('Left the room. You can still snap solo photos or start a new room.');
   }, []);
 
@@ -1415,6 +1525,9 @@ export default function App() {
       setHostPairPhotos({});
       setGuestPairPhotos({});
       setTurnPhotos({});
+      setSlotPositions({});
+      setEditingGrid(false);
+      setSelectedSlot(null);
       setTurnNextRole('host');
       setTurnActiveRole(null);
       setPendingDuo(null);
@@ -1432,6 +1545,9 @@ export default function App() {
 
     setSoloPhotos({});
     setPendingSoloShot(null);
+    setSlotPositions({});
+    setEditingGrid(false);
+    setSelectedSlot(null);
     setStatus(
       cameraReady
         ? 'Strip cleared! Press Capture for your next shot.'
@@ -1439,12 +1555,121 @@ export default function App() {
     );
   }, [busy, cameraReady, isPaired, myRole, pairStyle, partnerName]);
 
+  // Grid position editing handlers (swap/move slots, adjust zoom/pan framing, clear single slot)
+  const handleSwapSlots = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      if (fromIndex === toIndex) return;
+      if (isPaired) {
+        if (pairStyle === 'duo') {
+          setHostPairPhotos((prev) => swapIndexedRecord(prev, fromIndex, toIndex));
+          setGuestPairPhotos((prev) => swapIndexedRecord(prev, fromIndex, toIndex));
+        } else {
+          setTurnPhotos((prev) => swapIndexedRecord(prev, fromIndex, toIndex));
+        }
+        roomClientRef.current?.sendSwapSlots(fromIndex, toIndex);
+      } else {
+        setSoloPhotos((prev) => swapIndexedRecord(prev, fromIndex, toIndex));
+      }
+      setSlotPositions((prev) => swapPositionEntries(prev, fromIndex, toIndex));
+      setSelectedSlot(toIndex);
+      setStatus(`Moved Slot ${fromIndex + 1} ↔ Slot ${toIndex + 1}!`);
+    },
+    [isPaired, pairStyle],
+  );
+
+  const handleEditSlotClick = useCallback(
+    (slotIndex: number) => {
+      if (selectedSlot === null) {
+        setSelectedSlot(slotIndex);
+        setStatus(`Slot ${slotIndex + 1} selected — adjust zoom/position below, or tap another slot to swap.`);
+        return;
+      }
+      if (selectedSlot === slotIndex) {
+        setSelectedSlot(null);
+        return;
+      }
+      handleSwapSlots(selectedSlot, slotIndex);
+    },
+    [handleSwapSlots, selectedSlot],
+  );
+
+  const handleUpdateSlotPosition = useCallback(
+    (posKey: string, patch: Partial<PhotoPosition>) => {
+      setSlotPositions((prev) => {
+        const current = prev[posKey] ?? DEFAULT_PHOTO_POSITION;
+        const nextPos = clampPhotoPosition({ ...current, ...patch });
+        if (isPaired) {
+          roomClientRef.current?.sendSlotPosition(posKey, nextPos);
+        }
+        return { ...prev, [posKey]: nextPos };
+      });
+    },
+    [isPaired],
+  );
+
+  const handleResetSlotPosition = useCallback(
+    (posKey: string) => {
+      setSlotPositions((prev) => {
+        const next = { ...prev };
+        delete next[posKey];
+        return next;
+      });
+      if (isPaired) {
+        roomClientRef.current?.sendSlotPosition(posKey, DEFAULT_PHOTO_POSITION);
+      }
+    },
+    [isPaired],
+  );
+
+  const handleClearSingleSlot = useCallback(
+    (slotIndex: number) => {
+      if (isPaired) {
+        if (pairStyle === 'duo') {
+          setHostPairPhotos((prev) => {
+            const next = { ...prev };
+            delete next[slotIndex];
+            return next;
+          });
+          setGuestPairPhotos((prev) => {
+            const next = { ...prev };
+            delete next[slotIndex];
+            return next;
+          });
+        } else {
+          setTurnPhotos((prev) => {
+            const next = { ...prev };
+            delete next[slotIndex];
+            return next;
+          });
+        }
+        roomClientRef.current?.sendClearSlot(slotIndex);
+      } else {
+        setSoloPhotos((prev) => {
+          const next = { ...prev };
+          delete next[slotIndex];
+          return next;
+        });
+      }
+      setSlotPositions((prev) => {
+        const next = { ...prev };
+        delete next[`${slotIndex}`];
+        delete next[`${slotIndex}-L`];
+        delete next[`${slotIndex}-R`];
+        return next;
+      });
+      setSelectedSlot(null);
+      setStatus(`Cleared Slot ${slotIndex + 1}.`);
+    },
+    [isPaired, pairStyle],
+  );
+
   const handleDownload = useCallback(async () => {
     if (filledCount === 0 || downloading) return;
     setDownloading(true);
     try {
       const blob = await generateStripBlob({
         slots: displaySlots,
+        slotPositions,
         layoutCount,
         designId,
         stickerId,
@@ -1494,6 +1719,7 @@ export default function App() {
     layoutCount,
     pairStyle,
     showDate,
+    slotPositions,
     stickerId,
   ]);
 
@@ -1503,6 +1729,7 @@ export default function App() {
     try {
       const blob = await generateStripBlob({
         slots: displaySlots,
+        slotPositions,
         layoutCount,
         designId,
         stickerId,
@@ -1538,6 +1765,7 @@ export default function App() {
     layoutCount,
     pairStyle,
     showDate,
+    slotPositions,
     stickerId,
   ]);
 
@@ -2263,9 +2491,31 @@ export default function App() {
                   Photo strip
                 </h2>
               </div>
-              <span className="rounded-[3px] border border-line px-[8px] py-[6px] font-mono text-[9px] tracking-[1.3px] text-muted">
-                0{layoutCount} {layoutCount === 1 ? 'FRAME' : 'FRAMES'}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={filledCount === 0 || busy || canChooseSlot}
+                  onClick={() => {
+                    setEditingGrid((prev) => {
+                      const next = !prev;
+                      if (!next) setSelectedSlot(null);
+                      return next;
+                    });
+                  }}
+                  title="Edit photo positions, swap slots, or adjust framing"
+                  className={`flex cursor-pointer items-center gap-1 rounded-[4px] border px-[8px] py-[5px] font-mono text-[9px] font-medium tracking-[1px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    editingGrid && !canChooseSlot
+                      ? 'border-accent bg-accent text-white'
+                      : 'border-line bg-paper text-ink hover:border-accent'
+                  }`}
+                >
+                  <Move size={10} />
+                  {editingGrid && !canChooseSlot ? 'DONE' : 'EDIT GRID'}
+                </button>
+                <span className="rounded-[3px] border border-line px-[8px] py-[5px] font-mono text-[9px] tracking-[1.3px] text-muted">
+                  0{layoutCount} {layoutCount === 1 ? 'FRAME' : 'FRAMES'}
+                </span>
+              </div>
             </div>
 
             {/* Layout, Design, Framing, Corners & Sticker Pickers */}
@@ -2436,8 +2686,157 @@ export default function App() {
                 onRetakeSlot={(idx) => void handleRetakeSingleSlot(idx)}
                 choosingSlot={canChooseSlot}
                 onSelectSlot={handlePlacePendingInSlot}
+                slotPositions={slotPositions}
+                editingGrid={editingGrid && !canChooseSlot}
+                selectedSlot={selectedSlot}
+                onEditSlotClick={handleEditSlotClick}
+                onSwapSlots={handleSwapSlots}
               />
             </div>
+
+            {/* Edit Photo Position Panel (swap slots + zoom/pan framing inside the cell) */}
+            {editingGrid && !canChooseSlot && (
+              <div className="mb-[10px] flex flex-col gap-2 rounded-[7px] border border-accent/60 bg-accent/6 px-3 py-2.5">
+                {selectedSlot === null ? (
+                  <p className="m-0 text-center font-mono text-[9px] tracking-[0.7px] text-accent">
+                    DRAG TO SWAP SLOTS · OR TAP A PHOTO TO ADJUST ZOOM &amp; POSITION
+                  </p>
+                ) : (
+                  (() => {
+                    const slotObj = displaySlots[selectedSlot] ?? {};
+                    const activePosKey = isDuoSplit
+                      ? `${selectedSlot}-${selectedDuoSide}`
+                      : `${selectedSlot}`;
+                    const currentPos = slotPositions[activePosKey] ?? DEFAULT_PHOTO_POSITION;
+                    const hasPhoto = Boolean(slotObj.left || slotObj.right);
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[10px] font-semibold tracking-[0.9px] text-accent">
+                              SLOT 0{selectedSlot + 1}
+                            </span>
+                            {isDuoSplit && (
+                              <div className="flex items-center rounded-[4px] border border-line bg-surface p-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedDuoSide('L')}
+                                  className={`cursor-pointer rounded-[3px] border-0 px-1.5 py-0.5 font-mono text-[9px] ${
+                                    selectedDuoSide === 'L'
+                                      ? 'bg-ink text-white'
+                                      : 'bg-transparent text-muted hover:text-ink'
+                                  }`}
+                                >
+                                  Left
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedDuoSide('R')}
+                                  className={`cursor-pointer rounded-[3px] border-0 px-1.5 py-0.5 font-mono text-[9px] ${
+                                    selectedDuoSide === 'R'
+                                      ? 'bg-ink text-white'
+                                      : 'bg-transparent text-muted hover:text-ink'
+                                  }`}
+                                >
+                                  Right
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleResetSlotPosition(activePosKey)}
+                              title="Reset framing"
+                              className="flex cursor-pointer items-center gap-1 rounded-[4px] border border-line bg-surface px-2 py-0.5 font-sans text-[10px] text-ink hover:border-accent"
+                            >
+                              <RotateCcw size={10} />
+                              Reset
+                            </button>
+                            {hasPhoto && (
+                              <button
+                                type="button"
+                                onClick={() => handleClearSingleSlot(selectedSlot)}
+                                title="Remove photo from this slot"
+                                className="flex cursor-pointer items-center gap-1 rounded-[4px] border border-line bg-surface px-2 py-0.5 font-sans text-[10px] text-[#b4482a] hover:border-[#b4482a]"
+                              >
+                                <Trash2 size={10} />
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {hasPhoto && (
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                            <label className="flex items-center gap-1.5 font-mono text-[9px] text-muted">
+                              <span className="w-[34px]">ZOOM</span>
+                              <input
+                                type="range"
+                                min={1}
+                                max={2.2}
+                                step={0.05}
+                                value={currentPos.zoom}
+                                onChange={(e) =>
+                                  handleUpdateSlotPosition(activePosKey, {
+                                    zoom: Number(e.target.value),
+                                  })
+                                }
+                                className="h-1 flex-1 cursor-pointer accent-accent"
+                              />
+                              <span className="w-[28px] text-right text-ink">
+                                {currentPos.zoom.toFixed(1)}x
+                              </span>
+                            </label>
+                            <label className="flex items-center gap-1.5 font-mono text-[9px] text-muted">
+                              <span className="w-[22px]">L/R</span>
+                              <input
+                                type="range"
+                                min={-45}
+                                max={45}
+                                step={1}
+                                value={currentPos.offsetX}
+                                onChange={(e) =>
+                                  handleUpdateSlotPosition(activePosKey, {
+                                    offsetX: Number(e.target.value),
+                                  })
+                                }
+                                className="h-1 flex-1 cursor-pointer accent-accent"
+                              />
+                              <span className="w-[28px] text-right text-ink">
+                                {currentPos.offsetX}%
+                              </span>
+                            </label>
+                            <label className="flex items-center gap-1.5 font-mono text-[9px] text-muted">
+                              <span className="w-[22px]">U/D</span>
+                              <input
+                                type="range"
+                                min={-45}
+                                max={45}
+                                step={1}
+                                value={currentPos.offsetY}
+                                onChange={(e) =>
+                                  handleUpdateSlotPosition(activePosKey, {
+                                    offsetY: Number(e.target.value),
+                                  })
+                                }
+                                className="h-1 flex-1 cursor-pointer accent-accent"
+                              />
+                              <span className="w-[28px] text-right text-ink">
+                                {currentPos.offsetY}%
+                              </span>
+                            </label>
+                          </div>
+                        )}
+                        <p className="m-0 text-center text-[9px] text-muted">
+                          Tap another slot (or drag) to swap positions in the grid.
+                        </p>
+                      </>
+                    );
+                  })()
+                )}
+              </div>
+            )}
 
             {/* Caption + Date Controls */}
             <div className="mb-[10px] flex items-center gap-[8px]">

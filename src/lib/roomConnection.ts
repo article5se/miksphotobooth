@@ -1,5 +1,13 @@
 import Peer, { type DataConnection, type MediaConnection } from 'peerjs';
-import type { BoothConfig, FramePurpose, MemberRole, PairFrame, PartnerLook } from './types';
+import {
+  type BoothConfig,
+  clampPhotoPosition,
+  type FramePurpose,
+  type MemberRole,
+  type PairFrame,
+  type PartnerLook,
+  type PhotoPosition,
+} from './types';
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'little-moments-booth-';
@@ -75,6 +83,9 @@ export type RoomWireMessage =
       nextRole: MemberRole;
     }
   | { type: 'turn-retake'; captureId: string }
+  | { type: 'swap-slots'; fromIndex: number; toIndex: number }
+  | { type: 'slot-position'; key: string; position: PhotoPosition }
+  | { type: 'clear-slot'; slotIndex: number }
   | { type: 'retake'; roundId: string }
   | {
       type: 'chat';
@@ -121,6 +132,9 @@ export interface RoomCallbacks {
   onTurnStart?: (roundId: string, shotIndex: number, role: MemberRole, timerSeconds: number) => void;
   onTurnPlace?: (captureId: string, role: MemberRole, slotIndex: number, nextRole: MemberRole) => void;
   onTurnRetake?: (captureId: string) => void;
+  onSwapSlots?: (fromIndex: number, toIndex: number) => void;
+  onSlotPosition?: (key: string, position: PhotoPosition) => void;
+  onClearSlot?: (slotIndex: number) => void;
   onRetake?: (roundId: string) => void;
   onChat?: (msg: { id: string; sender: string; role: MemberRole; text: string; timestamp: number }) => void;
   onTyping?: (isTyping: boolean) => void;
@@ -442,6 +456,26 @@ export class BoothRoomClient {
       this.callbacks.onTurnRetake?.(String(msg.captureId || ''));
       return;
     }
+    if (msg.type === 'swap-slots') {
+      const fromIndex = Math.max(0, Math.min(15, Number(msg.fromIndex) || 0));
+      const toIndex = Math.max(0, Math.min(15, Number(msg.toIndex) || 0));
+      if (fromIndex !== toIndex) {
+        this.callbacks.onSwapSlots?.(fromIndex, toIndex);
+      }
+      return;
+    }
+    if (msg.type === 'slot-position') {
+      const key = String(msg.key || '').slice(0, 12);
+      if (key && msg.position) {
+        this.callbacks.onSlotPosition?.(key, clampPhotoPosition(msg.position));
+      }
+      return;
+    }
+    if (msg.type === 'clear-slot') {
+      const slotIndex = Math.max(0, Math.min(15, Number(msg.slotIndex) || 0));
+      this.callbacks.onClearSlot?.(slotIndex);
+      return;
+    }
     if (msg.type === 'retake') {
       this.callbacks.onRetake?.(msg.roundId);
       return;
@@ -563,6 +597,18 @@ export class BoothRoomClient {
 
   public sendTurnRetake(captureId: string): void {
     this.sendRaw({ type: 'turn-retake', captureId });
+  }
+
+  public sendSwapSlots(fromIndex: number, toIndex: number): void {
+    this.sendRaw({ type: 'swap-slots', fromIndex, toIndex });
+  }
+
+  public sendSlotPosition(key: string, position: PhotoPosition): void {
+    this.sendRaw({ type: 'slot-position', key, position: clampPhotoPosition(position) });
+  }
+
+  public sendClearSlot(slotIndex: number): void {
+    this.sendRaw({ type: 'clear-slot', slotIndex });
   }
 
   public sendRetake(roundId: string): void {

@@ -1,11 +1,14 @@
-import { RotateCcw } from 'lucide-react';
-import type {
-  CornerStyle,
-  CropMode,
-  DesignId,
-  LayoutCount,
-  PairStyle,
-  StickerId,
+import { useState } from 'react';
+import { Move, RotateCcw } from 'lucide-react';
+import {
+  type CornerStyle,
+  type CropMode,
+  DEFAULT_PHOTO_POSITION,
+  type DesignId,
+  type LayoutCount,
+  type PairStyle,
+  type PhotoPosition,
+  type StickerId,
 } from '../lib/types';
 import { formatStripDate, STICKER_MAP, type StripSlot } from '../lib/photoBooth';
 
@@ -209,6 +212,20 @@ interface PhotoStripPreviewProps {
   onRetakeSlot?: (index: number) => void;
   choosingSlot?: boolean;
   onSelectSlot?: (index: number) => void;
+  slotPositions?: Record<string, PhotoPosition>;
+  editingGrid?: boolean;
+  selectedSlot?: number | null;
+  onEditSlotClick?: (index: number) => void;
+  onSwapSlots?: (fromIndex: number, toIndex: number) => void;
+}
+
+function getImgTransformStyle(pos?: PhotoPosition) {
+  const p = pos ?? DEFAULT_PHOTO_POSITION;
+  if (p.zoom === 1 && p.offsetX === 0 && p.offsetY === 0) return undefined;
+  return {
+    transform: `translate(${p.offsetX}%, ${p.offsetY}%) scale(${p.zoom})`,
+    transformOrigin: 'center center',
+  };
 }
 
 export function PhotoStripPreview({
@@ -230,7 +247,14 @@ export function PhotoStripPreview({
   onRetakeSlot,
   choosingSlot = false,
   onSelectSlot,
+  slotPositions = {},
+  editingGrid = false,
+  selectedSlot = null,
+  onEditSlotClick,
+  onSwapSlots,
 }: PhotoStripPreviewProps) {
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState<number | null>(null);
   const theme = DESIGN_STYLES[designId];
   const isGrid = layoutCount === 4 || layoutCount === 6 || layoutCount === 8;
   const isSingle = layoutCount === 1;
@@ -271,6 +295,33 @@ export function PhotoStripPreview({
         <div className={isGrid ? 'grid grid-cols-2 gap-[5px]' : 'flex flex-col gap-[6px]'}>
           {Array.from({ length: layoutCount }).map((_, idx) => {
             const slot = slots[idx] ?? {};
+            const isSelected = editingGrid && selectedSlot === idx;
+            const isDropTarget = editingGrid && dragOver === idx && dragFrom !== idx;
+
+            const dragHandlers = editingGrid
+              ? {
+                  onDragOver: (e: React.DragEvent) => {
+                    e.preventDefault();
+                    if (dragOver !== idx) setDragOver(idx);
+                  },
+                  onDragLeave: () => {
+                    if (dragOver === idx) setDragOver(null);
+                  },
+                  onDrop: (e: React.DragEvent) => {
+                    e.preventDefault();
+                    const from = dragFrom;
+                    setDragFrom(null);
+                    setDragOver(null);
+                    if (from !== null && from !== idx) {
+                      onSwapSlots?.(from, idx);
+                    }
+                  },
+                  onDragEnd: () => {
+                    setDragFrom(null);
+                    setDragOver(null);
+                  },
+                }
+              : {};
 
             if (useDuoSplit) {
               const hasEither = Boolean(slot.left || slot.right);
@@ -288,6 +339,26 @@ export function PhotoStripPreview({
                     <span>0{idx + 1}</span>
                     <span className="text-[7px] uppercase">Tap to place</span>
                   </button>
+                ) : editingGrid ? (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => onEditSlotClick?.(idx)}
+                    {...dragHandlers}
+                    aria-label={`Move photo to slot ${idx + 1}`}
+                    className={`flex aspect-[8/3] w-full cursor-pointer flex-col items-center justify-center gap-0.5 border border-dashed font-mono text-[8px] transition-all ${radiusClass} ${
+                      isDropTarget
+                        ? 'border-2 border-accent bg-accent/20 text-accent'
+                        : selectedSlot !== null
+                          ? 'border-accent/70 bg-accent/10 text-accent'
+                          : theme.emptySlot
+                    }`}
+                  >
+                    <span>0{idx + 1}</span>
+                    {selectedSlot !== null && (
+                      <span className="text-[7px] uppercase">Move here</span>
+                    )}
+                  </button>
                 ) : (
                   <div
                     key={idx}
@@ -300,8 +371,18 @@ export function PhotoStripPreview({
               return (
                 <div
                   key={idx}
+                  draggable={editingGrid}
+                  onDragStart={() => editingGrid && setDragFrom(idx)}
+                  onClick={() => editingGrid && onEditSlotClick?.(idx)}
+                  {...dragHandlers}
                   className={`group relative grid aspect-[8/3] w-full grid-cols-2 gap-[2px] overflow-hidden ${radiusClass} ${theme.seam} ${
-                    duoInteractive ? 'ring-2 ring-accent' : ''
+                    editingGrid ? 'cursor-grab active:cursor-grabbing' : ''
+                  } ${
+                    duoInteractive || isSelected || isDropTarget
+                      ? 'ring-2 ring-accent'
+                      : editingGrid
+                        ? 'ring-1 ring-ink/30'
+                        : ''
                   }`}
                 >
                   {slot.left ? (
@@ -311,6 +392,8 @@ export function PhotoStripPreview({
                       <img
                         src={slot.left}
                         alt={`${myLabel} snapshot ${idx + 1}`}
+                        draggable={false}
+                        style={getImgTransformStyle(slotPositions[`${idx}-L`])}
                         className={`animate-photo-develop ${imgFitClass}`}
                       />
                     </div>
@@ -328,6 +411,8 @@ export function PhotoStripPreview({
                       <img
                         src={slot.right}
                         alt={`${partnerLabel} snapshot ${idx + 1}`}
+                        draggable={false}
+                        style={getImgTransformStyle(slotPositions[`${idx}-R`])}
                         className={`animate-photo-develop ${imgFitClass}`}
                       />
                     </div>
@@ -338,6 +423,16 @@ export function PhotoStripPreview({
                       …
                     </div>
                   )}
+                  {editingGrid && (
+                    <span
+                      className={`pointer-events-none absolute top-[3px] left-[3px] flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[7px] font-semibold ${
+                        isSelected ? 'bg-accent text-white' : 'bg-ink/75 text-white'
+                      }`}
+                    >
+                      <Move size={7} />
+                      0{idx + 1}
+                    </span>
+                  )}
                   {duoInteractive && (
                     <button
                       type="button"
@@ -347,6 +442,11 @@ export function PhotoStripPreview({
                     >
                       <span className="rounded bg-accent px-1.5 py-0.5">REPLACE 0{idx + 1}</span>
                     </button>
+                  )}
+                  {isDropTarget && (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-accent/35 font-mono text-[8px] font-semibold text-white">
+                      SWAP
+                    </div>
                   )}
                 </div>
               );
@@ -367,6 +467,26 @@ export function PhotoStripPreview({
                   <span>0{idx + 1}</span>
                   <span className="text-[7px] uppercase">Tap to place</span>
                 </button>
+              ) : editingGrid ? (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => onEditSlotClick?.(idx)}
+                  {...dragHandlers}
+                  aria-label={`Move photo to slot ${idx + 1}`}
+                  className={`flex aspect-[4/3] w-full cursor-pointer flex-col items-center justify-center gap-0.5 border border-dashed font-mono text-[8px] transition-all ${radiusClass} ${
+                    isDropTarget
+                      ? 'border-2 border-accent bg-accent/20 text-accent'
+                      : selectedSlot !== null
+                        ? 'border-accent/70 bg-accent/10 text-accent'
+                        : theme.emptySlot
+                  }`}
+                >
+                  <span>0{idx + 1}</span>
+                  {selectedSlot !== null && (
+                    <span className="text-[7px] uppercase">Move here</span>
+                  )}
+                </button>
               ) : (
                 <div
                   key={idx}
@@ -382,15 +502,42 @@ export function PhotoStripPreview({
             return (
               <div
                 key={`${idx}-${src.slice(-18)}`}
+                draggable={editingGrid}
+                onDragStart={() => editingGrid && setDragFrom(idx)}
+                onClick={() => editingGrid && onEditSlotClick?.(idx)}
+                {...dragHandlers}
                 className={`group relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden ${radiusClass} ${theme.slot} ${
-                  isRetaking || slotInteractive ? 'ring-2 ring-accent' : ''
+                  editingGrid ? 'cursor-grab active:cursor-grabbing' : ''
+                } ${
+                  isRetaking || slotInteractive || isSelected || isDropTarget
+                    ? 'ring-2 ring-accent'
+                    : editingGrid
+                      ? 'ring-1 ring-ink/30'
+                      : ''
                 }`}
               >
                 <img
                   src={src}
                   alt={`Photo booth snapshot ${idx + 1}`}
+                  draggable={false}
+                  style={getImgTransformStyle(slotPositions[`${idx}`])}
                   className={`animate-photo-develop block ${imgFitClass}`}
                 />
+                {editingGrid && (
+                  <span
+                    className={`pointer-events-none absolute top-[3px] left-[3px] flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[7px] font-semibold ${
+                      isSelected ? 'bg-accent text-white' : 'bg-ink/75 text-white'
+                    }`}
+                  >
+                    <Move size={7} />
+                    0{idx + 1}
+                  </span>
+                )}
+                {isDropTarget && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-accent/35 font-mono text-[8px] font-semibold text-white">
+                    SWAP
+                  </div>
+                )}
                 {slotInteractive ? (
                   <button
                     type="button"
@@ -401,6 +548,7 @@ export function PhotoStripPreview({
                     <span className="rounded bg-accent px-1.5 py-0.5">REPLACE 0{idx + 1}</span>
                   </button>
                 ) : (
+                  !editingGrid &&
                   canRetakeSingle &&
                   onRetakeSlot && (
                     <button

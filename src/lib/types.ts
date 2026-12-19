@@ -52,6 +52,29 @@ export interface PartnerLook {
   brightnessBoost: number;
 }
 
+export interface PhotoPosition {
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+export const DEFAULT_PHOTO_POSITION: PhotoPosition = {
+  zoom: 1,
+  offsetX: 0,
+  offsetY: 0,
+};
+
+export function clampPhotoPosition(pos: Partial<PhotoPosition>): PhotoPosition {
+  const zoom = Math.max(1, Math.min(2.2, Number(pos.zoom) || 1));
+  const offsetX = Math.max(-50, Math.min(50, Number(pos.offsetX) || 0));
+  const offsetY = Math.max(-50, Math.min(50, Number(pos.offsetY) || 0));
+  return {
+    zoom: Number(zoom.toFixed(2)),
+    offsetX: Math.round(offsetX),
+    offsetY: Math.round(offsetY),
+  };
+}
+
 export type RoomState = 'idle' | 'creating' | 'waiting' | 'joining' | 'connected';
 
 export interface ChatMessage {
